@@ -1,5 +1,9 @@
 import OpenAI from "openai";
 import { NextRequest, NextResponse } from "next/server";
+import {
+  createOpenAIClient,
+  logOpenAIApiError,
+} from "@/lib/openai/server";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -732,7 +736,7 @@ export async function POST(request: NextRequest) {
     if (!parsed.ok) return parsed.response;
 
     const { messages, grade, explanationStyle, subject, attachment } = parsed;
-    const openai = new OpenAI({ apiKey });
+    const openai = createOpenAIClient(apiKey);
     const systemPrompt = buildSystemPrompt(
       grade,
       explanationStyle,
@@ -801,14 +805,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ reply, followUps });
   } catch (error) {
+    logOpenAIApiError("Chat API error", error);
+
     const err = error instanceof Error ? error : new Error(String(error));
     const message = err.message.toLowerCase();
-
-    console.error("Chat API error:", {
-      message: err.message,
-      cause: err.cause,
-      stack: err.stack,
-    });
 
     if (
       message.includes("invalid_image") ||

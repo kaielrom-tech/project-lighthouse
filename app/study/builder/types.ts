@@ -4,6 +4,7 @@ import type {
   SourceType,
   Subject,
 } from "../types";
+import type { StudyCountValue } from "@/lib/study/limits";
 
 export type BuilderStep = 1 | 2 | 3 | 4;
 
@@ -25,10 +26,10 @@ export type BuilderDraft = {
   includeDefinitions: boolean;
   includeFlashcards: boolean;
   includeQuiz: boolean;
-  vocabCount: 5 | 10 | 15;
-  definitionCount: 5 | 10 | 15;
-  flashcardCount: 5 | 10 | 20;
-  quizCount: 5 | 10 | 15 | 20;
+  vocabCount: StudyCountValue;
+  definitionCount: StudyCountValue;
+  flashcardCount: StudyCountValue;
+  quizCount: StudyCountValue;
   quizMultipleChoice: boolean;
   quizTrueFalse: boolean;
   quizShortAnswer: boolean;

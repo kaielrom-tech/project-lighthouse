@@ -302,29 +302,151 @@ export function getMissedQuestionIds(studySet: StudySet): string[] {
   );
 }
 
-export function knowledgeLabel(percentage: number): string {
-  if (percentage >= 90) return "Strong understanding";
-  if (percentage >= 75) return "Good progress";
-  if (percentage >= 60) return "Developing understanding";
-  return "Needs more review";
+export type KnowledgeStatus =
+  | "Needs Review"
+  | "Developing"
+  | "Good Understanding"
+  | "Strong Understanding";
+
+/**
+ * Map a percentage to a calm knowledge status label.
+ * 0–59 Needs Review · 60–74 Developing · 75–89 Good · 90–100 Strong
+ */
+export function getKnowledgeStatus(percentage: number): KnowledgeStatus {
+  const value = Math.min(100, Math.max(0, Math.round(percentage)));
+  if (value >= 90) return "Strong Understanding";
+  if (value >= 75) return "Good Understanding";
+  if (value >= 60) return "Developing";
+  return "Needs Review";
 }
 
+/** @deprecated Prefer getKnowledgeStatus — kept for quiz-result wording. */
+export function knowledgeLabel(percentage: number): string {
+  return getKnowledgeStatus(percentage);
+}
+
+export function getKnowledgeStatusTone(
+  status: KnowledgeStatus | "Not enough practice yet"
+): "review" | "developing" | "good" | "strong" | "muted" {
+  if (status === "Needs Review") return "review";
+  if (status === "Developing") return "developing";
+  if (status === "Good Understanding") return "good";
+  if (status === "Strong Understanding") return "strong";
+  return "muted";
+}
+
+export type TopicKnowledgeStatus =
+  | KnowledgeStatus
+  | "Not enough practice yet";
+
+/**
+ * Topic status requires at least two answered questions before a confident label.
+ */
+export function getTopicKnowledgeStatus(
+  percentage: number,
+  attempted: number
+): TopicKnowledgeStatus {
+  if (attempted < 2) return "Not enough practice yet";
+  return getKnowledgeStatus(percentage);
+}
+
+/** @deprecated Prefer getTopicKnowledgeStatus */
 export function topicStatusLabel(
   percentage: number,
   attempted: number
-): "Strong" | "Developing" | "Review" | "Not enough practice yet" {
-  if (attempted < 2) return "Not enough practice yet";
-  if (percentage >= 80) return "Strong";
-  if (percentage >= 60) return "Developing";
-  return "Review";
+): TopicKnowledgeStatus {
+  return getTopicKnowledgeStatus(percentage, attempted);
 }
 
+export type QuizStats = {
+  latest: number | null;
+  best: number | null;
+  average: number | null;
+  attempts: number;
+};
+
 /**
- * Estimated knowledge from completed quiz attempts.
- * - Latest attempt: 50%
- * - Average of earlier attempts: 30%
- * - Retry improvement bonus (latest missed-mode vs prior): 20%, else folds into average
+ * Summary stats derived from completed quiz attempts (not stored).
  */
+export function calculateQuizStats(attempts: QuizAttempt[]): QuizStats {
+  if (attempts.length === 0) {
+    return { latest: null, best: null, average: null, attempts: 0 };
+  }
+  const ordered = [...attempts].sort((a, b) =>
+    a.completedAt.localeCompare(b.completedAt)
+  );
+  const percentages = ordered.map((a) => a.percentage);
+  const latest = ordered[ordered.length - 1].percentage;
+  const best = Math.max(...percentages);
+  const average = Math.round(
+    percentages.reduce((sum, value) => sum + value, 0) / percentages.length
+  );
+  return { latest, best, average, attempts: ordered.length };
+}
+
+export type OverallKnowledge = {
+  percentage: number | null;
+  status: KnowledgeStatus | null;
+  latest: number | null;
+  best: number | null;
+  average: number | null;
+  attempts: number;
+};
+
+/**
+ * Estimated overall knowledge from completed quiz attempts.
+ *
+ * - One quiz: use that quiz percentage.
+ * - Multiple quizzes: latest * 0.5 + average of earlier quizzes * 0.5
+ *
+ * Rounded to the nearest whole number. Not stored — always derived.
+ */
+export function calculateOverallKnowledge(
+  attempts: QuizAttempt[]
+): OverallKnowledge {
+  const stats = calculateQuizStats(attempts);
+  if (stats.attempts === 0) {
+    return {
+      percentage: null,
+      status: null,
+      latest: null,
+      best: null,
+      average: null,
+      attempts: 0,
+    };
+  }
+
+  const ordered = [...attempts].sort((a, b) =>
+    a.completedAt.localeCompare(b.completedAt)
+  );
+  const latestAttempt = ordered[ordered.length - 1];
+  const earlier = ordered.slice(0, -1);
+
+  let percentage: number;
+  if (earlier.length === 0) {
+    percentage = latestAttempt.percentage;
+  } else {
+    const earlierAverage =
+      earlier.reduce((sum, attempt) => sum + attempt.percentage, 0) /
+      earlier.length;
+    percentage = Math.round(
+      latestAttempt.percentage * 0.5 + earlierAverage * 0.5
+    );
+  }
+
+  percentage = Math.min(100, Math.max(0, percentage));
+
+  return {
+    percentage,
+    status: getKnowledgeStatus(percentage),
+    latest: stats.latest,
+    best: stats.best,
+    average: stats.average,
+    attempts: stats.attempts,
+  };
+}
+
+/** Compatibility wrapper used by older Progress code. */
 export function estimateOverallKnowledge(attempts: QuizAttempt[]): {
   estimated: number;
   latest: number | null;
@@ -332,61 +454,40 @@ export function estimateOverallKnowledge(attempts: QuizAttempt[]): {
   average: number | null;
   label: string;
 } {
-  if (attempts.length === 0) {
-    return {
-      estimated: 0,
-      latest: null,
-      best: null,
-      average: null,
-      label: "Not enough practice yet",
-    };
-  }
-
-  const ordered = [...attempts].sort((a, b) =>
-    a.completedAt.localeCompare(b.completedAt)
-  );
-  const latest = ordered[ordered.length - 1];
-  const earlier = ordered.slice(0, -1);
-  const percentages = ordered.map((a) => a.percentage);
-  const best = Math.max(...percentages);
-  const average = Math.round(
-    percentages.reduce((s, p) => s + p, 0) / percentages.length
-  );
-
-  let estimated: number;
-  if (earlier.length === 0) {
-    estimated = latest.percentage;
-  } else {
-    const earlierAvg =
-      earlier.reduce((s, a) => s + a.percentage, 0) / earlier.length;
-    let retryBonus = earlierAvg;
-    if (latest.mode === "missed") {
-      const prior = earlier[earlier.length - 1];
-      retryBonus = Math.min(
-        100,
-        Math.max(0, prior.percentage + (latest.percentage - prior.percentage))
-      );
-    }
-    estimated = Math.round(
-      latest.percentage * 0.5 + earlierAvg * 0.3 + retryBonus * 0.2
-    );
-  }
-
+  const knowledge = calculateOverallKnowledge(attempts);
   return {
-    estimated: Math.min(100, Math.max(0, estimated)),
-    latest: latest.percentage,
-    best,
-    average,
-    label: knowledgeLabel(estimated),
+    estimated: knowledge.percentage ?? 0,
+    latest: knowledge.latest,
+    best: knowledge.best,
+    average: knowledge.average,
+    label: knowledge.status ?? "Not enough practice yet",
   };
 }
 
-export function aggregateTopicKnowledge(
-  studySet: StudySet
-): TopicScore[] {
-  const map = new Map<string, { correct: number; attempted: number }>();
+export type TopicKnowledge = {
+  topic: string;
+  correct: number;
+  attempted: number;
+  percentage: number;
+  status: TopicKnowledgeStatus;
+};
+
+function normalizeTopicKey(topic: string): string {
+  return topic.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * Aggregate topic knowledge across completed quiz attempts.
+ * Topic names are merged case-insensitively; the first clean label is kept.
+ * Review (short-answer) outcomes are excluded from topic accuracy.
+ */
+export function calculateTopicKnowledge(studySet: StudySet): TopicKnowledge[] {
+  const map = new Map<
+    string,
+    { display: string; correct: number; attempted: number }
+  >();
   const questionById = new Map(
-    studySet.quizQuestions.map((q) => [q.id, q] as const)
+    (studySet.quizQuestions ?? []).map((q) => [q.id, q] as const)
   );
 
   for (const attempt of studySet.quizAttempts ?? []) {
@@ -394,24 +495,94 @@ export function aggregateTopicKnowledge(
       if (answer.outcome === "review") continue;
       const question = questionById.get(answer.questionId);
       if (!question) continue;
-      const entry = map.get(question.topic) ?? { correct: 0, attempted: 0 };
+      const raw = (question.topic || "General").trim() || "General";
+      const key = normalizeTopicKey(raw);
+      const entry = map.get(key) ?? {
+        display: raw,
+        correct: 0,
+        attempted: 0,
+      };
       entry.attempted += 1;
       if (answer.outcome === "correct") entry.correct += 1;
-      map.set(question.topic, entry);
+      map.set(key, entry);
     }
   }
 
-  return Array.from(map.entries())
-    .map(([topic, stats]) => ({
-      topic,
-      correct: stats.correct,
-      attempted: stats.attempted,
-      percentage:
-        stats.attempted > 0
-          ? Math.round((stats.correct / stats.attempted) * 100)
-          : 0,
-    }))
+  return Array.from(map.values())
+    .map((entry) => {
+      const percentage =
+        entry.attempted > 0
+          ? Math.round((entry.correct / entry.attempted) * 100)
+          : 0;
+      return {
+        topic: entry.display,
+        correct: entry.correct,
+        attempted: entry.attempted,
+        percentage,
+        status: getTopicKnowledgeStatus(percentage, entry.attempted),
+      };
+    })
     .sort((a, b) => a.topic.localeCompare(b.topic));
+}
+
+/** @deprecated Prefer calculateTopicKnowledge */
+export function aggregateTopicKnowledge(studySet: StudySet): TopicScore[] {
+  return calculateTopicKnowledge(studySet).map((topic) => ({
+    topic: topic.topic,
+    correct: topic.correct,
+    attempted: topic.attempted,
+    percentage: topic.percentage,
+  }));
+}
+
+/**
+ * Topics that need review: at least 2 attempts and score below 75%.
+ */
+export function getTopicsNeedingReview(
+  studySet: StudySet
+): TopicKnowledge[] {
+  return calculateTopicKnowledge(studySet).filter(
+    (topic) => topic.attempted >= 2 && topic.percentage < 75
+  );
+}
+
+export function findMaterialsForTopic(
+  topic: string,
+  studySet: StudySet
+): {
+  flashcards: Flashcard[];
+  vocabulary: StudyTerm[];
+  definitions: StudyTerm[];
+  missedQuestionIds: string[];
+} {
+  const key = normalizeTopicKey(topic);
+  function matches(text: string): boolean {
+    const lower = text.toLowerCase();
+    return lower.includes(key) || key.includes(lower.slice(0, 12));
+  }
+
+  const questionById = new Map(
+    (studySet.quizQuestions ?? []).map((q) => [q.id, q] as const)
+  );
+  const missedIds = getMissedQuestionIds(studySet).filter((id) => {
+    const question = questionById.get(id);
+    return question
+      ? normalizeTopicKey(question.topic || "") === key
+      : false;
+  });
+
+  return {
+    flashcards: (studySet.flashcards ?? [])
+      .filter((card) => matches(card.front) || matches(card.back) || matches(topic))
+      .slice(0, 3),
+    vocabulary: (studySet.vocabulary ?? [])
+      .filter((term) => matches(term.term) || matches(term.definition))
+      .slice(0, 3),
+    definitions: (studySet.keyDefinitions ?? [])
+      .filter((term) => matches(term.term) || matches(term.definition))
+      .slice(0, 3),
+    missedQuestionIds: missedIds,
+  };
 }
 
 export function aggregateTypePerformance(studySet: StudySet): Array<{

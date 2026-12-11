@@ -2,6 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { SubjectIcon } from "../components/SubjectNav";
+import AddMorePanel from "./AddMorePanel";
+import ConfidenceControl from "./ConfidenceControl";
+import { assignDesignsToFlashcards } from "./flashcardThemes";
+import { setItemRating } from "./studyProgress";
 import type { StudySet } from "./types";
 import styles from "./study.module.css";
 
@@ -9,6 +13,7 @@ type FlashcardModeProps = {
   studySet: StudySet;
   onBack: () => void;
   onOpenList: () => void;
+  onUpdate: (next: StudySet) => void;
 };
 
 function shuffleIds(ids: string[]): string[] {
@@ -26,6 +31,7 @@ export default function FlashcardMode({
   studySet,
   onBack,
   onOpenList,
+  onUpdate,
 }: FlashcardModeProps) {
   const cards = studySet.flashcards;
   const rootRef = useRef<HTMLDivElement>(null);
@@ -39,6 +45,8 @@ export default function FlashcardMode({
   const safeIndex = Math.min(index, Math.max(order.length - 1, 0));
   const currentId = order[safeIndex];
   const card = cards.find((item) => item.id === currentId) ?? cards[0];
+  const currentRating =
+    studySet.itemProgress?.flashcards?.[card?.id ?? ""]?.rating ?? null;
   const theme =
     card?.design?.theme ??
     ({
@@ -126,6 +134,31 @@ export default function FlashcardMode({
         </button>
         <h1 className={styles.pageTitle}>Flashcards</h1>
         <p className={styles.mutedText}>No flashcards in this study set yet.</p>
+        <AddMorePanel
+          kind="flashcards"
+          sourceType={studySet.sourceType}
+          sourceText={studySet.sourceText}
+          subject={studySet.subject}
+          grade={studySet.grade}
+          explanationStyle={studySet.explanationStyle}
+          existingVocabulary={studySet.vocabulary}
+          existingKeyDefinitions={studySet.keyDefinitions}
+          existingFlashcards={studySet.flashcards}
+          existingQuiz={studySet.quizQuestions}
+          onAdded={(payload) => {
+            onUpdate({
+              ...studySet,
+              vocabulary: payload.vocabulary,
+              keyDefinitions: payload.keyDefinitions,
+              flashcards: assignDesignsToFlashcards(
+                payload.flashcards,
+                studySet.subject,
+              ),
+              quizQuestions: payload.quizQuestions,
+              updatedAt: new Date().toISOString(),
+            });
+          }}
+        />
       </div>
     );
   }
@@ -141,9 +174,42 @@ export default function FlashcardMode({
         </p>
       </div>
 
-      <div className={styles.overviewTitleRow}>
-        <SubjectIcon subject={studySet.subject} />
-        <h1 className={styles.pageTitle}>{studySet.title}</h1>
+      <div className={styles.addMoreSlot}>
+        <AddMorePanel
+          kind="flashcards"
+          sourceType={studySet.sourceType}
+          sourceText={studySet.sourceText}
+          subject={studySet.subject}
+          grade={studySet.grade}
+          explanationStyle={studySet.explanationStyle}
+          existingVocabulary={studySet.vocabulary}
+          existingKeyDefinitions={studySet.keyDefinitions}
+          existingFlashcards={studySet.flashcards}
+          existingQuiz={studySet.quizQuestions}
+          onAdded={(payload) => {
+            const nextCards = assignDesignsToFlashcards(
+              payload.flashcards,
+              studySet.subject,
+            );
+            onUpdate({
+              ...studySet,
+              vocabulary: payload.vocabulary,
+              keyDefinitions: payload.keyDefinitions,
+              flashcards: nextCards,
+              quizQuestions: payload.quizQuestions,
+              updatedAt: new Date().toISOString(),
+            });
+            setOrder(nextCards.map((c) => c.id));
+          }}
+        />
+      </div>
+
+      <div className={styles.toolPageHeader}>
+        <div className={styles.overviewTitleRow}>
+          <SubjectIcon subject={studySet.subject} />
+          <h1 className={styles.pageTitle}>Flashcards</h1>
+        </div>
+        <p className={styles.toolPageSubtitle}>{studySet.title}</p>
       </div>
 
       <div className={styles.flashStage}>
@@ -170,6 +236,23 @@ export default function FlashcardMode({
             {flipped ? "Click to return" : "Click to reveal"}
           </span>
         </button>
+
+        {flipped && (
+          <div className={styles.flashConfidenceWrap}>
+            <ConfidenceControl
+              value={currentRating}
+              ariaLabel={`Rate flashcard ${safeIndex + 1}`}
+              labels={{
+                review: "Review Again",
+                learning: "Learning",
+                known: "Know It",
+              }}
+              onChange={(rating) => {
+                onUpdate(setItemRating(studySet, "flashcards", card.id, rating));
+              }}
+            />
+          </div>
+        )}
 
         {!flipped && card.hint ? (
           <div className={styles.flashHintPanel}>
@@ -199,7 +282,7 @@ export default function FlashcardMode({
         ) : null}
       </div>
 
-      <div className={styles.flashControls}>
+      <div className={styles.flashControls} role="group" aria-label="Flashcard controls">
         <button
           type="button"
           className={styles.secondaryButton}

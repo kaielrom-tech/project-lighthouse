@@ -32,6 +32,7 @@ type ReviewStepProps = {
   onBack: () => void;
   onCancel: () => void;
   onGenerate: () => void;
+  generateDisabled?: boolean;
 };
 
 function Section({
@@ -65,6 +66,7 @@ export default function ReviewStep({
   onBack,
   onCancel,
   onGenerate,
+  generateDisabled = false,
 }: ReviewStepProps) {
   const card = learningCards.find((item) => item.id === draft.selectedCardId);
   const sourceDetail =
@@ -94,17 +96,32 @@ export default function ReviewStep({
       <Section title="Tools" onEdit={() => onEdit(2)}>
         <ul className={styles.reviewList}>
           {draft.includeFlashcards && (
-            <li>{draft.flashcardCount} flashcards</li>
+            <li>
+              {draft.flashcardCount === "auto"
+                ? "As many flashcards as needed"
+                : `${draft.flashcardCount} flashcards`}
+            </li>
           )}
           {draft.includeVocabulary && (
-            <li>{draft.vocabCount} vocabulary terms</li>
+            <li>
+              {draft.vocabCount === "auto"
+                ? "As many vocabulary terms as needed"
+                : `${draft.vocabCount} vocabulary terms`}
+            </li>
           )}
           {draft.includeDefinitions && (
-            <li>{draft.definitionCount} key definitions</li>
+            <li>
+              {draft.definitionCount === "auto"
+                ? "As many key definitions as needed"
+                : `${draft.definitionCount} key definitions`}
+            </li>
           )}
           {draft.includeQuiz && (
             <li>
-              {draft.quizCount} quiz questions (
+              {draft.quizCount === "auto"
+                ? "As many quiz questions as needed"
+                : `${draft.quizCount} quiz questions`}{" "}
+              (
               {[
                 draft.quizMultipleChoice ? "multiple choice" : null,
                 draft.quizTrueFalse ? "true/false" : null,
@@ -149,6 +166,8 @@ export default function ReviewStep({
             type="button"
             className={styles.primaryButton}
             onClick={onGenerate}
+            disabled={generateDisabled}
+            aria-busy={generateDisabled}
           >
             Create Study Set
           </button>

@@ -1,13 +1,20 @@
 import type {
+  ItemProgress,
   QuizAnswerResult,
   QuizAttempt,
   QuizDifficulty,
   QuizQuestion,
   QuizQuestionType,
+  StudyConfidence,
   StudySet,
+  StudySetItemProgress,
   TopicScore,
 } from "./types";
-import { createStudyId, MAX_QUIZ_ATTEMPTS_PER_SET } from "./types";
+import {
+  createStudyId,
+  emptyItemProgress,
+  MAX_QUIZ_ATTEMPTS_PER_SET,
+} from "./types";
 
 export const STUDY_STORAGE_KEY = "project-lighthouse.study-sets.v1";
 
@@ -148,6 +155,42 @@ function sanitizeAttempt(value: unknown, studySetId: string): QuizAttempt | null
   };
 }
 
+function sanitizeItemProgressEntry(value: unknown): ItemProgress | null {
+  if (!isObject(value)) return null;
+  if (typeof value.itemId !== "string" || !value.itemId) return null;
+  const rating = value.rating;
+  if (rating !== "review" && rating !== "learning" && rating !== "known") {
+    return null;
+  }
+  return {
+    itemId: value.itemId,
+    rating: rating as StudyConfidence,
+    reviewedAt:
+      typeof value.reviewedAt === "string"
+        ? value.reviewedAt
+        : new Date().toISOString(),
+  };
+}
+
+function sanitizeProgressMap(value: unknown): Record<string, ItemProgress> {
+  if (!isObject(value)) return {};
+  const next: Record<string, ItemProgress> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const sanitized = sanitizeItemProgressEntry(entry);
+    if (sanitized) next[key] = sanitized;
+  }
+  return next;
+}
+
+function sanitizeItemProgress(value: unknown): StudySetItemProgress {
+  if (!isObject(value)) return emptyItemProgress();
+  return {
+    flashcards: sanitizeProgressMap(value.flashcards),
+    vocabulary: sanitizeProgressMap(value.vocabulary),
+    keyDefinitions: sanitizeProgressMap(value.keyDefinitions),
+  };
+}
+
 function sanitizeStudySet(value: unknown): StudySet | null {
   if (!isObject(value)) return null;
   if (typeof value.id !== "string" || typeof value.title !== "string") {
@@ -189,6 +232,7 @@ function sanitizeStudySet(value: unknown): StudySet | null {
     flashcards: value.flashcards as StudySet["flashcards"],
     quizQuestions,
     quizAttempts,
+    itemProgress: sanitizeItemProgress(value.itemProgress),
     createdAt:
       typeof value.createdAt === "string"
         ? value.createdAt

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import AddMorePanel from "./AddMorePanel";
 import { GRADE_LABELS, SUBJECT_LABELS } from "./labels";
 import {
   appendQuizAttempt,
@@ -37,15 +38,18 @@ type QuizModeProps = {
   onUpdate: (next: StudySet) => void;
   /** When set, open directly to that attempt's results. */
   initialAttemptId?: string | null;
+  /** When set, start a missed-questions quiz with these IDs. */
+  initialReviewQuestionIds?: string[] | null;
 };
 
-const COUNT_OPTIONS = [5, 10, 15] as const;
+const COUNT_OPTIONS = [5, 10, 15, 20, 30, 50, "all"] as const;
 
 export default function QuizMode({
   studySet,
   onBack,
   onUpdate,
   initialAttemptId = null,
+  initialReviewQuestionIds = null,
 }: QuizModeProps) {
   const questions = useMemo(
     () => studySet.quizQuestions ?? [],
@@ -141,6 +145,7 @@ export default function QuizMode({
   const validCountOptions = useMemo(() => {
     const opts: Array<number | "all"> = [];
     for (const n of COUNT_OPTIONS) {
+      if (n === "all") continue;
       if (n <= filteredPreviewCount) opts.push(n);
     }
     if (filteredPreviewCount > 0) opts.push("all");
@@ -180,6 +185,12 @@ export default function QuizMode({
     if (includeMc) types.add("multiple-choice");
     if (includeTf) types.add("true-false");
     if (includeSa) types.add("short-answer");
+    if (types.size === 0 && !override?.questionIds) {
+      // Targeted review can still run with original question forms.
+      types.add("multiple-choice");
+      types.add("true-false");
+      types.add("short-answer");
+    }
     if (types.size === 0) return;
 
     const singleForm =
@@ -330,6 +341,16 @@ export default function QuizMode({
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
+  useEffect(() => {
+    if (!initialReviewQuestionIds?.length || initialAttemptId) return;
+    startQuiz({
+      mode: "missed",
+      questionIds: initialReviewQuestionIds,
+    });
+    // Intentionally run once on mount for review deep-link.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   if (questions.length === 0) {
     return (
       <div className={styles.workspace}>
@@ -367,6 +388,31 @@ export default function QuizMode({
         </p>
         <h1 className={styles.pageTitle}>Quiz yourself</h1>
         <p className={styles.pageLead}>Choose how you want to practice.</p>
+
+        <div className={styles.addMoreSlot}>
+          <AddMorePanel
+            kind="quiz"
+            sourceType={studySet.sourceType}
+            sourceText={studySet.sourceText}
+            subject={studySet.subject}
+            grade={studySet.grade}
+            explanationStyle={studySet.explanationStyle}
+            existingVocabulary={studySet.vocabulary}
+            existingKeyDefinitions={studySet.keyDefinitions}
+            existingFlashcards={studySet.flashcards}
+            existingQuiz={studySet.quizQuestions}
+            onAdded={(payload) => {
+              onUpdate({
+                ...studySet,
+                vocabulary: payload.vocabulary,
+                keyDefinitions: payload.keyDefinitions,
+                flashcards: payload.flashcards,
+                quizQuestions: payload.quizQuestions,
+                updatedAt: new Date().toISOString(),
+              });
+            }}
+          />
+        </div>
 
         <section className={styles.quizSetupSection}>
           <h2 className={styles.quizSetupHeading}>Number of questions</h2>
@@ -661,7 +707,7 @@ export default function QuizMode({
             </div>
           )}
 
-          <div className={styles.stepActions}>
+          <div className={styles.quizQuestionActions}>
             {!submitted ? (
               <button
                 type="button"
@@ -719,7 +765,7 @@ export default function QuizMode({
         <p className={styles.quizMeta}>
           Missed {reviewIndex + 1} of {missedFromAttempt.length}
         </p>
-        <h1 className={styles.pageTitle}>Review incorrect answers</h1>
+        <h1 className={styles.pageTitle}>Review Wrong Answers</h1>
 
         <article className={styles.quizReviewCard}>
           <div className={styles.quizQuestionMeta}>
@@ -732,18 +778,20 @@ export default function QuizMode({
             </span>
           </div>
           <h2 className={styles.quizQuestionText}>{item.question.question}</h2>
-          <p>
-            <span className={styles.inlineLabel}>Your answer</span>
-            {item.answer.userAnswer || "—"}
-          </p>
-          <p>
-            <span className={styles.inlineLabel}>Correct answer</span>
-            {item.question.correctAnswer}
-          </p>
-          <p>
-            <span className={styles.inlineLabel}>Explanation</span>
-            {item.question.explanation}
-          </p>
+          <div className={styles.quizReviewFacts}>
+            <p>
+              <span className={styles.inlineLabel}>Your answer</span>
+              {item.answer.userAnswer || "—"}
+            </p>
+            <p>
+              <span className={styles.inlineLabel}>Correct answer</span>
+              {item.question.correctAnswer}
+            </p>
+            <p>
+              <span className={styles.inlineLabel}>Explanation</span>
+              {item.question.explanation}
+            </p>
+          </div>
 
           {(related.flashcards.length > 0 ||
             related.vocabulary.length > 0 ||
@@ -769,7 +817,7 @@ export default function QuizMode({
           )}
         </article>
 
-        <div className={styles.stepActions}>
+        <div className={styles.quizReviewNav} role="group" aria-label="Review navigation">
           <button
             type="button"
             className={styles.secondaryButton}
@@ -787,7 +835,7 @@ export default function QuizMode({
             Next
           </button>
         </div>
-        <div className={styles.stepActions}>
+        <div className={styles.quizResultActions}>
           <button
             type="button"
             className={styles.secondaryButton}
@@ -853,7 +901,7 @@ export default function QuizMode({
       >
         ← Return to Study Set
       </button>
-      <h1 className={styles.pageTitle}>Quiz results</h1>
+      <h1 className={styles.pageTitle}>Quiz Results</h1>
       <p className={styles.pageLead}>{knowledgeLabel(attempt.percentage)}</p>
 
       <div className={styles.quizScoreBlock}>
@@ -880,19 +928,26 @@ export default function QuizMode({
       </div>
 
       {attempt.topicScores.length > 0 && (
-        <section className={styles.quizSetupSection}>
-          <h2 className={styles.quizSetupHeading}>Topic performance</h2>
-          <ul className={styles.quizTopicList}>
+        <section className={styles.progressSection}>
+          <h2 className={styles.progressSectionTitle}>Topic performance</h2>
+          <ul className={styles.progressRowList}>
             {attempt.topicScores.map((topic) => (
-              <li key={topic.topic} className={styles.quizTopicRow}>
-                <div className={styles.quizTopicHead}>
-                  <span>{topic.topic}</span>
-                  <span>
+              <li key={topic.topic} className={styles.progressTopicRow}>
+                <div className={styles.progressRowHead}>
+                  <span className={styles.progressRowTitle}>{topic.topic}</span>
+                  <span className={styles.progressRowMeta}>
                     {topic.correct}/{topic.attempted} · {topic.percentage}% ·{" "}
                     {topicStatusLabel(topic.percentage, topic.attempted)}
                   </span>
                 </div>
-                <div className={styles.quizProgressTrack}>
+                <div
+                  className={styles.quizProgressTrack}
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={topic.percentage}
+                  aria-label={`${topic.topic} ${topic.percentage}%`}
+                >
                   <div
                     className={styles.quizProgressFill}
                     style={{ width: `${topic.percentage}%` }}
@@ -914,7 +969,7 @@ export default function QuizMode({
             setPhase("review");
           }}
         >
-          Review Incorrect Answers
+          Review Wrong Answers
         </button>
         <button
           type="button"

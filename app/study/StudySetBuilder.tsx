@@ -6,9 +6,9 @@ import {
   orderKeyDefinitions,
   orderVocabularyByComplexity,
 } from "./flashcardThemes";
+import { generateStudyContentBatched, createGenerationId } from "./generateOrchestrator";
 import type {
   ExplanationStyle,
-  GenerateStudyResponse,
   Grade,
   LearningCardOption,
   SourceType,
@@ -18,7 +18,7 @@ import type {
 } from "./types";
 import { createStudyId } from "./types";
 import GeneratingView from "./builder/GeneratingView";
-import MaterialStep, { resolveMimeType } from "./builder/MaterialStep";
+import MaterialStep from "./builder/MaterialStep";
 import ReviewStep from "./builder/ReviewStep";
 import SetupStep from "./builder/SetupStep";
 import ToolsStep from "./builder/ToolsStep";
@@ -30,13 +30,6 @@ import {
   type BuilderStep,
 } from "./builder/types";
 import styles from "./study.module.css";
-
-const LOADING_MESSAGES = [
-  "Reading your material…",
-  "Finding the most important ideas…",
-  "Creating clear study material…",
-  "Organizing your study set…",
-];
 
 type StudySetBuilderProps = {
   defaultSubject: Subject;
@@ -69,9 +62,14 @@ export default function StudySetBuilder({
   const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loadingMessage, setLoadingMessage] = useState(LOADING_MESSAGES[0]);
+  const [loadingMessage, setLoadingMessage] = useState(
+    "Building your study set...",
+  );
   const [isGenerating, setIsGenerating] = useState(false);
   const draftApplied = useRef(false);
+  /** Synchronous single-flight lock — isGenerating state alone can miss double-clicks. */
+  const generationLockRef = useRef(false);
+  const activeGenerationIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!draft || draftApplied.current) return;
@@ -227,10 +225,13 @@ export default function StudySetBuilder({
   }
 
   async function handleGenerate() {
-    if (isGenerating) return;
+    // Ref lock is synchronous — prevents double-click / re-entrant starts before React re-renders.
+    if (generationLockRef.current || isGenerating) return;
+    generationLockRef.current = true;
 
     const source = buildSourcePayload();
     if (!source) {
+      generationLockRef.current = false;
       setPhase("steps");
       updateBuilder({ step: 1 });
       return;
@@ -242,6 +243,7 @@ export default function StudySetBuilder({
       !builder.includeFlashcards &&
       !builder.includeQuiz
     ) {
+      generationLockRef.current = false;
       setError("Choose at least one content type to generate.");
       setPhase("steps");
       updateBuilder({ step: 2 });
@@ -254,6 +256,7 @@ export default function StudySetBuilder({
       !builder.quizTrueFalse &&
       !builder.quizShortAnswer
     ) {
+      generationLockRef.current = false;
       setError("Choose at least one quiz question type.");
       setPhase("steps");
       updateBuilder({ step: 2 });
@@ -262,81 +265,49 @@ export default function StudySetBuilder({
 
     const title =
       builder.title.trim() || suggestTitle(builder, file?.name ?? null);
+    const generationId = createGenerationId();
+    activeGenerationIdRef.current = generationId;
 
     setIsGenerating(true);
     setError(null);
     setPhase("generating");
-    setLoadingMessage(LOADING_MESSAGES[0]);
-
-    const messageTimer = window.setInterval(() => {
-      setLoadingMessage((current) => {
-        const index = LOADING_MESSAGES.indexOf(current);
-        return LOADING_MESSAGES[(index + 1) % LOADING_MESSAGES.length];
-      });
-    }, 2800);
+    setLoadingMessage("Building your study set...");
 
     try {
-      const include = {
-        vocabulary: builder.includeVocabulary,
-        keyDefinitions: builder.includeDefinitions,
-        flashcards: builder.includeFlashcards,
-        quiz: builder.includeQuiz,
-      };
-      const counts = {
-        vocabulary: builder.vocabCount,
-        keyDefinitions: builder.definitionCount,
-        flashcards: builder.flashcardCount,
-        quiz: builder.quizCount,
-      };
-      const quizTypes = {
-        multipleChoice: builder.quizMultipleChoice,
-        trueFalse: builder.quizTrueFalse,
-        shortAnswer: builder.quizShortAnswer,
-      };
+      const data = await generateStudyContentBatched({
+        sourceType: source.sourceType,
+        sourceText: source.sourceText,
+        subject: builder.subject,
+        grade: builder.grade,
+        explanationStyle: builder.explanationStyle,
+        include: {
+          vocabulary: builder.includeVocabulary,
+          keyDefinitions: builder.includeDefinitions,
+          flashcards: builder.includeFlashcards,
+          quiz: builder.includeQuiz,
+        },
+        counts: {
+          vocabulary: builder.vocabCount,
+          keyDefinitions: builder.definitionCount,
+          flashcards: builder.flashcardCount,
+          quiz: builder.quizCount,
+        },
+        quizTypes: {
+          multipleChoice: builder.quizMultipleChoice,
+          trueFalse: builder.quizTrueFalse,
+          shortAnswer: builder.quizShortAnswer,
+        },
+        file: source.sourceType === "file" ? file : null,
+        generationId,
+        onProgress: (progress) => {
+          // Ignore progress from a superseded / stale job.
+          if (activeGenerationIdRef.current !== progress.generationId) return;
+          setLoadingMessage(progress.label);
+        },
+      });
 
-      let response: Response;
-      if (source.sourceType === "file" && file) {
-        const formData = new FormData();
-        formData.append("sourceType", "file");
-        formData.append("sourceText", source.sourceText);
-        formData.append("subject", builder.subject);
-        formData.append("grade", builder.grade);
-        formData.append("explanationStyle", builder.explanationStyle);
-        formData.append("include", JSON.stringify(include));
-        formData.append("counts", JSON.stringify(counts));
-        formData.append("quizTypes", JSON.stringify(quizTypes));
-        formData.append("attachment", file, file.name);
-        formData.append("attachmentFilename", file.name);
-        formData.append(
-          "attachmentMimeType",
-          resolveMimeType(file) || file.type
-        );
-        response = await fetch("/api/study/generate", {
-          method: "POST",
-          body: formData,
-        });
-      } else {
-        response = await fetch("/api/study/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sourceType: source.sourceType,
-            sourceText: source.sourceText,
-            subject: builder.subject,
-            grade: builder.grade,
-            explanationStyle: builder.explanationStyle,
-            include,
-            counts,
-            quizTypes,
-          }),
-        });
-      }
-
-      const data = (await response.json()) as GenerateStudyResponse & {
-        error?: string;
-      };
-      if (!response.ok) {
-        throw new Error(data.error ?? "Could not build your study set.");
+      if (activeGenerationIdRef.current !== generationId) {
+        return;
       }
 
       const now = new Date().toISOString();
@@ -353,25 +324,36 @@ export default function StudySetBuilder({
         keyDefinitions: orderKeyDefinitions(data.keyDefinitions ?? []),
         flashcards: assignDesignsToFlashcards(
           data.flashcards ?? [],
-          builder.subject
+          builder.subject,
         ),
         quizQuestions: data.quizQuestions ?? [],
         quizAttempts: [],
+        itemProgress: {
+          flashcards: {},
+          vocabulary: {},
+          keyDefinitions: {},
+        },
         createdAt: now,
         updatedAt: now,
       };
 
       onCreated(newSet, Array.isArray(data.warnings) ? data.warnings : []);
     } catch (err) {
+      if (activeGenerationIdRef.current !== generationId) {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
-          : "Could not build your study set. Please try again."
+          : "Could not build your study set. Please try again.",
       );
       setPhase("generating");
     } finally {
-      window.clearInterval(messageTimer);
-      setIsGenerating(false);
+      if (activeGenerationIdRef.current === generationId) {
+        generationLockRef.current = false;
+        activeGenerationIdRef.current = null;
+        setIsGenerating(false);
+      }
     }
   }
 
@@ -523,6 +505,7 @@ export default function StudySetBuilder({
           onGenerate={() => {
             void handleGenerate();
           }}
+          generateDisabled={isGenerating || generationLockRef.current}
         />
       )}
     </div>

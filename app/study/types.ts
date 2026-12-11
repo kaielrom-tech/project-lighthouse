@@ -118,6 +118,30 @@ export type QuizAttempt = {
   topicScores: TopicScore[];
 };
 
+/** Confidence rating for flashcards, vocabulary, and key definitions. */
+export type StudyConfidence = "review" | "learning" | "known";
+
+export type ItemProgress = {
+  itemId: string;
+  rating: StudyConfidence;
+  reviewedAt: string;
+};
+
+/** Latest per-item ratings for non-quiz study tools. */
+export type StudySetItemProgress = {
+  flashcards: Record<string, ItemProgress>;
+  vocabulary: Record<string, ItemProgress>;
+  keyDefinitions: Record<string, ItemProgress>;
+};
+
+export function emptyItemProgress(): StudySetItemProgress {
+  return {
+    flashcards: {},
+    vocabulary: {},
+    keyDefinitions: {},
+  };
+}
+
 export type StudySet = {
   id: string;
   title: string;
@@ -133,6 +157,8 @@ export type StudySet = {
   flashcards: Flashcard[];
   quizQuestions: QuizQuestion[];
   quizAttempts: QuizAttempt[];
+  /** Latest confidence ratings for study items (not derived percentages). */
+  itemProgress: StudySetItemProgress;
   createdAt: string;
   updatedAt?: string;
   reviewStats?: {
@@ -176,10 +202,10 @@ export type GenerateStudyRequest = {
     quiz: boolean;
   };
   counts: {
-    vocabulary: 5 | 10 | 15;
-    keyDefinitions: 5 | 10 | 15;
-    flashcards: 5 | 10 | 20;
-    quiz: 5 | 10 | 15 | 20;
+    vocabulary: number | "auto";
+    keyDefinitions: number | "auto";
+    flashcards: number | "auto";
+    quiz: number | "auto";
   };
   quizTypes?: {
     multipleChoice: boolean;

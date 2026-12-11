@@ -2,9 +2,15 @@
 
 import { FormEvent, useMemo, useState } from "react";
 import { SubjectIcon } from "../components/SubjectNav";
+import AddMorePanel from "./AddMorePanel";
+import ConfidenceControl from "./ConfidenceControl";
+import { orderVocabularyByComplexity } from "./flashcardThemes";
+import { setItemRating } from "./studyProgress";
 import type { StudySet } from "./types";
 import { createStudyId } from "./types";
 import styles from "./study.module.css";
+
+const PAGE_SIZE = 25;
 
 type VocabularyViewProps = {
   studySet: StudySet;
@@ -44,6 +50,7 @@ export default function VocabularyView({
   onUpdate,
 }: VocabularyViewProps) {
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [results, setResults] = useState<Record<string, TermResult>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
@@ -117,6 +124,11 @@ export default function VocabularyView({
           hint: term.example,
         },
       ],
+      itemProgress: studySet.itemProgress ?? {
+        flashcards: {},
+        vocabulary: {},
+        keyDefinitions: {},
+      },
       updatedAt: new Date().toISOString(),
     });
   }
@@ -128,19 +140,53 @@ export default function VocabularyView({
     );
   }
 
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount - 1);
+  const pageItems = filtered.slice(
+    safePage * PAGE_SIZE,
+    safePage * PAGE_SIZE + PAGE_SIZE,
+  );
+
   return (
-    <div className={styles.workspace}>
+    <div className={`${styles.workspace} ${styles.readingWidth}`}>
       <button type="button" className={styles.textButton} onClick={onBack}>
         ← Back
       </button>
-      <div className={styles.overviewTitleRow}>
-        <SubjectIcon subject={studySet.subject} />
-        <h1 className={styles.pageTitle}>{studySet.title}</h1>
+      <div className={styles.toolPageHeader}>
+        <div className={styles.overviewTitleRow}>
+          <SubjectIcon subject={studySet.subject} />
+          <h1 className={styles.pageTitle}>Vocabulary</h1>
+        </div>
+        <p className={styles.toolPageSubtitle}>
+          {studySet.title} · {studySet.vocabulary.length} term
+          {studySet.vocabulary.length === 1 ? "" : "s"}
+        </p>
       </div>
-      <p className={styles.mutedText}>
-        {studySet.vocabulary.length} term
-        {studySet.vocabulary.length === 1 ? "" : "s"}
-      </p>
+
+      <div className={styles.addMoreSlot}>
+        <AddMorePanel
+          kind="vocabulary"
+          sourceType={studySet.sourceType}
+          sourceText={studySet.sourceText}
+          subject={studySet.subject}
+          grade={studySet.grade}
+          explanationStyle={studySet.explanationStyle}
+          existingVocabulary={studySet.vocabulary}
+          existingKeyDefinitions={studySet.keyDefinitions}
+          existingFlashcards={studySet.flashcards}
+          existingQuiz={studySet.quizQuestions}
+          onAdded={(payload) => {
+            onUpdate({
+              ...studySet,
+              vocabulary: orderVocabularyByComplexity(payload.vocabulary),
+              keyDefinitions: payload.keyDefinitions,
+              flashcards: payload.flashcards,
+              quizQuestions: payload.quizQuestions,
+              updatedAt: new Date().toISOString(),
+            });
+          }}
+        />
+      </div>
 
       <div className={styles.searchRow}>
         <label className={styles.field}>
@@ -163,7 +209,7 @@ export default function VocabularyView({
         </p>
       ) : (
         <ul className={styles.vocabList}>
-          {filtered.map((item) => {
+          {pageItems.map((item) => {
             const isOpen = Boolean(revealed[item.id]);
             const result = results[item.id] ?? null;
             const converted = isAlreadyFlashcard(item.term);
@@ -226,6 +272,28 @@ export default function VocabularyView({
                         Example: {item.example}
                       </p>
                     ) : null}
+                    <ConfidenceControl
+                      value={
+                        studySet.itemProgress?.vocabulary?.[item.id]?.rating ??
+                        null
+                      }
+                      ariaLabel={`Rate vocabulary term ${item.term}`}
+                      labels={{
+                        review: "Review",
+                        learning: "Learning",
+                        known: "Know It",
+                      }}
+                      onChange={(rating) => {
+                        onUpdate(
+                          setItemRating(
+                            studySet,
+                            "vocabulary",
+                            item.id,
+                            rating
+                          )
+                        );
+                      }}
+                    />
                     <div className={styles.inlineActions}>
                       <button
                         type="button"
@@ -250,6 +318,30 @@ export default function VocabularyView({
           })}
         </ul>
       )}
+
+      {filtered.length > PAGE_SIZE ? (
+        <div className={styles.rowActions}>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            disabled={safePage === 0}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+          >
+            Previous
+          </button>
+          <span className={styles.mutedText}>
+            Page {safePage + 1} of {pageCount}
+          </span>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            disabled={safePage >= pageCount - 1}
+            onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+          >
+            Next
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

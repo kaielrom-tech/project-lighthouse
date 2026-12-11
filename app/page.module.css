@@ -67,7 +67,8 @@
   box-shadow: var(--shadow-sm);
   transition:
     border-color var(--duration) var(--ease-out),
-    box-shadow var(--duration) var(--ease-out);
+    box-shadow var(--duration) var(--ease-out),
+    background-color var(--duration) var(--ease-out);
 }
 
 .composerBox:focus-within {
@@ -97,6 +98,10 @@
   font-size: 1.08rem;
   line-height: 1.55;
   outline: none;
+}
+
+.input::placeholder {
+  color: var(--color-muted);
 }
 
 .composerActions {
@@ -138,11 +143,22 @@
   color: var(--color-heading);
 }
 
+.attachButton:focus-visible,
+.sendButton:focus-visible,
+.retryButton:focus-visible,
+.exampleButton:focus-visible,
+.followUpButton:focus-visible,
+.sessionToggle:focus-visible,
+.textLink:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
 .attachButton:disabled,
 .sendButton:disabled,
 .exampleButton:disabled,
 .followUpButton:disabled {
-  opacity: 0.68;
+  opacity: 0.62;
   cursor: not-allowed;
   transform: none;
   box-shadow: none;
@@ -174,7 +190,7 @@
 
 .sendButton:active:not(:disabled),
 .retryButton:active:not(:disabled) {
-  background: var(--color-primary-pressed);
+  background: var(--color-primary-active);
   transform: translateY(0);
 }
 
@@ -293,31 +309,6 @@
   padding: var(--space-4) 0;
 }
 
-.sessionToggle {
-  width: 100%;
-  display: grid;
-  grid-template-columns: auto 1fr auto auto;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  font: inherit;
-}
-
-.sessionToggle:hover {
-  background: var(--color-surface-soft);
-}
-
-.sessionMeta {
-  font-size: 0.78rem;
-  color: var(--color-muted);
-  white-space: nowrap;
-}
-
 .settingField {
   display: flex;
   flex-direction: column;
@@ -392,11 +383,17 @@
   line-height: 1.45;
   cursor: pointer;
   box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
 
 .exampleButton:hover:not(:disabled) {
   border-color: var(--color-border-strong);
-  background: var(--color-surface-soft);
+  background: var(--color-surface-subtle);
   color: var(--color-heading);
   transform: translateY(-1px);
   box-shadow: var(--shadow-sm);
@@ -411,7 +408,7 @@
 .cardList {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 
 .session {
@@ -420,16 +417,49 @@
   background: var(--color-surface);
   box-shadow: var(--shadow-xs);
   overflow: hidden;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.session:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .sessionHeading {
   margin: 0;
 }
 
+.sessionToggle {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.sessionToggle:hover {
+  background: var(--color-surface-subtle);
+}
+
 .sessionQuestion {
   color: var(--color-heading);
   font-weight: 650;
   line-height: 1.4;
+}
+
+.sessionMeta {
+  font-size: 0.78rem;
+  color: var(--color-muted);
+  white-space: nowrap;
 }
 
 .chevron {
@@ -446,8 +476,8 @@
   border-top: 1px solid var(--color-border);
   background: linear-gradient(
     180deg,
-    var(--color-surface-soft) 0%,
-    var(--color-surface) 40%
+    var(--color-surface-subtle) 0%,
+    var(--color-surface) 42%
   );
 }
 

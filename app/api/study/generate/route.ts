@@ -1,5 +1,24 @@
 import OpenAI from "openai";
 import { NextRequest, NextResponse } from "next/server";
+import {
+  createOpenAIClient,
+  logOpenAIApiError,
+} from "@/lib/openai/server";
+import {
+  clampStudyCount,
+  estimateAutoStudyCount,
+  GENERATION_BATCH_SIZE,
+  MAX_STUDY_ITEMS,
+  STUDY_COUNT_AUTO,
+} from "@/lib/study/limits";
+import {
+  flashcardKey,
+  isDuplicateAgainstKeys,
+  isNearDuplicate,
+  normalizeCompareKey,
+  quizKey,
+  termKey,
+} from "@/lib/study/dedupe";
 import type {
   ExplanationStyle,
   Flashcard,
@@ -36,9 +55,6 @@ const VALID_SUBJECTS = [
   "general",
 ] as const;
 const VALID_SOURCES = ["topic", "learning-card", "file", "notes"] as const;
-const VOCAB_COUNTS = [5, 10, 15] as const;
-const CARD_COUNTS = [5, 10, 20] as const;
-const QUIZ_COUNTS = [5, 10, 15, 20] as const;
 
 type IncludeFlags = {
   vocabulary: boolean;
@@ -48,16 +64,23 @@ type IncludeFlags = {
 };
 
 type Counts = {
-  vocabulary: (typeof VOCAB_COUNTS)[number];
-  keyDefinitions: (typeof VOCAB_COUNTS)[number];
-  flashcards: (typeof CARD_COUNTS)[number];
-  quiz: (typeof QUIZ_COUNTS)[number];
+  vocabulary: number;
+  keyDefinitions: number;
+  flashcards: number;
+  quiz: number;
 };
 
 type QuizTypeFlags = {
   multipleChoice: boolean;
   trueFalse: boolean;
   shortAnswer: boolean;
+};
+
+type ExistingContent = {
+  vocabulary: Array<{ term: string; definition?: string }>;
+  keyDefinitions: Array<{ term: string; definition?: string }>;
+  flashcards: Array<{ front: string; back?: string }>;
+  quizQuestions: Array<{ question: string }>;
 };
 
 /** Split total across selected types (~50% MC / 25% TF / 25% SA when all on). */
@@ -160,12 +183,19 @@ function normalizeSourceType(value: unknown): SourceType {
 
 function normalizeCount(
   value: unknown,
-  allowed: readonly number[],
-  fallback: number
+  fallback: number,
+  sourceText: string,
 ): number {
+  if (value === STUDY_COUNT_AUTO || value === "auto") {
+    return Math.min(
+      GENERATION_BATCH_SIZE,
+      estimateAutoStudyCount(sourceText),
+    );
+  }
   const n = typeof value === "number" ? value : Number(value);
-  if (allowed.includes(n)) return n;
-  return fallback;
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  // Cap each API request to one batch — larger totals are client-orchestrated.
+  return Math.min(GENERATION_BATCH_SIZE, clampStudyCount(n));
 }
 
 function makeId(prefix: string): string {
@@ -180,14 +210,6 @@ function asCleanString(value: unknown, max = 500): string {
   return value.replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-function normalizeCompareKey(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^\w\s]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function isVagueFlashcardFront(front: string): boolean {
   const text = front.toLowerCase().trim();
   const vague = [
@@ -199,21 +221,6 @@ function isVagueFlashcardFront(front: string): boolean {
     /^tell me about (this|the topic)\.?$/,
   ];
   return vague.some((pattern) => pattern.test(text));
-}
-
-function isNearDuplicate(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  if (a.includes(b) || b.includes(a)) {
-    const shorter = Math.min(a.length, b.length);
-    const longer = Math.max(a.length, b.length);
-    return shorter / longer >= 0.82;
-  }
-  const aWords = new Set(a.split(" ").filter((w) => w.length > 2));
-  const bWords = b.split(" ").filter((w) => w.length > 2);
-  if (aWords.size < 4 || bWords.length < 4) return false;
-  const overlap = bWords.filter((w) => aWords.has(w)).length;
-  return overlap / Math.max(aWords.size, bWords.length) >= 0.85;
 }
 
 function validateTerms(
@@ -686,7 +693,7 @@ function parseInclude(value: unknown): IncludeFlags {
   };
 }
 
-function parseCounts(value: unknown): Counts {
+function parseCounts(value: unknown, sourceText: string): Counts {
   let countsRaw: Record<string, unknown> = {};
   if (typeof value === "string") {
     try {
@@ -702,23 +709,197 @@ function parseCounts(value: unknown): Counts {
   }
 
   return {
-    vocabulary: normalizeCount(
-      countsRaw.vocabulary,
-      VOCAB_COUNTS,
-      10
-    ) as Counts["vocabulary"],
-    keyDefinitions: normalizeCount(
-      countsRaw.keyDefinitions,
-      VOCAB_COUNTS,
-      10
-    ) as Counts["keyDefinitions"],
-    flashcards: normalizeCount(
-      countsRaw.flashcards,
-      CARD_COUNTS,
-      10
-    ) as Counts["flashcards"],
-    quiz: normalizeCount(countsRaw.quiz, QUIZ_COUNTS, 10) as Counts["quiz"],
+    vocabulary: normalizeCount(countsRaw.vocabulary, 10, sourceText),
+    keyDefinitions: normalizeCount(countsRaw.keyDefinitions, 10, sourceText),
+    flashcards: normalizeCount(countsRaw.flashcards, 10, sourceText),
+    quiz: normalizeCount(countsRaw.quiz, 10, sourceText),
   };
+}
+
+function parseExistingContent(value: unknown): ExistingContent {
+  let raw: Record<string, unknown> = {};
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (parsed && typeof parsed === "object") {
+        raw = parsed as Record<string, unknown>;
+      }
+    } catch {
+      raw = {};
+    }
+  } else if (value && typeof value === "object") {
+    raw = value as Record<string, unknown>;
+  }
+
+  const asTermList = (input: unknown) =>
+    Array.isArray(input)
+      ? input
+          .filter((item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === "object"),
+          )
+          .map((item) => ({
+            term: asCleanString(item.term, 120),
+            definition: asCleanString(item.definition, 400) || undefined,
+          }))
+          .filter((item) => item.term)
+          .slice(0, MAX_STUDY_ITEMS)
+      : [];
+
+  const asCardList = (input: unknown) =>
+    Array.isArray(input)
+      ? input
+          .filter((item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === "object"),
+          )
+          .map((item) => ({
+            front: asCleanString(item.front, 240),
+            back: asCleanString(item.back, 400) || undefined,
+          }))
+          .filter((item) => item.front)
+          .slice(0, MAX_STUDY_ITEMS)
+      : [];
+
+  const asQuizList = (input: unknown) =>
+    Array.isArray(input)
+      ? input
+          .filter((item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === "object"),
+          )
+          .map((item) => ({
+            question: asCleanString(item.question, 500),
+          }))
+          .filter((item) => item.question)
+          .slice(0, MAX_STUDY_ITEMS)
+      : [];
+
+  return {
+    vocabulary: asTermList(raw.vocabulary),
+    keyDefinitions: asTermList(raw.keyDefinitions),
+    flashcards: asCardList(raw.flashcards),
+    quizQuestions: asQuizList(raw.quizQuestions),
+  };
+}
+
+function compactAvoidanceEntry(value: string, maxLen = 120): string {
+  const cleaned = value.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 3)}...`;
+}
+
+/**
+ * List EVERY already-accepted item (compact form). Truncating the list to a
+ * sample left later batches blind to unlisted items, so the model regenerated
+ * them and the server then filtered the whole batch to empty.
+ */
+function existingAvoidancePrompt(existing: ExistingContent): string {
+  const lines: string[] = [];
+  const pushList = (label: string, values: string[]) => {
+    if (values.length === 0) return;
+    const compact = values.map((v) => compactAvoidanceEntry(v));
+    lines.push(
+      `${label} already covered (${values.length} total) — do NOT repeat these or rephrase them:\n- ${compact.join("\n- ")}`,
+    );
+  };
+  pushList(
+    "Vocabulary/terms",
+    existing.vocabulary.map((t) => t.term),
+  );
+  pushList(
+    "Key definition terms",
+    existing.keyDefinitions.map((t) => t.term),
+  );
+  pushList(
+    "Flashcard fronts",
+    existing.flashcards.map((c) => c.front),
+  );
+  pushList(
+    "Quiz questions",
+    existing.quizQuestions.map((q) => q.question),
+  );
+  if (lines.length === 0) return "";
+  return `
+# Already covered (continue with NEW material only)
+${lines.join("\n")}
+Generate only NEW concepts/questions that are not the same as any item above.
+Maintain the same difficulty and style. Prefer coverage of remaining important ideas over rephrasing covered ones.
+This may be a partial final batch (fewer items than a full batch) — still return exactly the requested count of NEW items.
+`;
+}
+
+/** Privacy-safe generation diagnostics (no prompts, source text, or item content). */
+type StudyGenDiagnostics = {
+  stage: string;
+  generationId: string | null;
+  batchNumber: number | null;
+  requestedCounts: Counts;
+  existingCounts: {
+    vocabulary: number;
+    keyDefinitions: number;
+    flashcards: number;
+    quizQuestions: number;
+  };
+  openaiResponded: boolean;
+  jsonParsed: boolean;
+  rawContentLength: number;
+  validatedCounts: {
+    vocabulary: number;
+    keyDefinitions: number;
+    flashcards: number;
+    quiz: number;
+  };
+  afterExistingFilterCounts: {
+    vocabulary: number;
+    keyDefinitions: number;
+    flashcards: number;
+    quiz: number;
+  };
+  droppedAsExistingDuplicates: {
+    vocabulary: number;
+    keyDefinitions: number;
+    flashcards: number;
+    quiz: number;
+  };
+  warningCount: number;
+};
+
+function logStudyGenDiagnostics(diagnostics: StudyGenDiagnostics): void {
+  console.info("[study/generate]", JSON.stringify(diagnostics));
+}
+
+function parseGenerationMeta(
+  request: NextRequest,
+  raw: unknown,
+): { generationId: string | null; batchNumber: number | null } {
+  let generationId: string | null =
+    request.headers.get("x-generation-id")?.trim() || null;
+  let batchNumber: number | null = null;
+  const batchHeader = request.headers.get("x-batch-number");
+  if (batchHeader && Number.isFinite(Number(batchHeader))) {
+    batchNumber = Math.round(Number(batchHeader));
+  }
+
+  let metaRaw = raw;
+  if (typeof raw === "string") {
+    try {
+      metaRaw = JSON.parse(raw) as unknown;
+    } catch {
+      metaRaw = null;
+    }
+  }
+  if (metaRaw && typeof metaRaw === "object") {
+    const record = metaRaw as Record<string, unknown>;
+    if (typeof record.generationId === "string" && record.generationId.trim()) {
+      generationId = record.generationId.trim().slice(0, 80);
+    }
+    if (
+      typeof record.batchNumber === "number" &&
+      Number.isFinite(record.batchNumber)
+    ) {
+      batchNumber = Math.round(record.batchNumber);
+    }
+  }
+
+  return { generationId, batchNumber };
 }
 
 function parseQuizTypes(value: unknown): QuizTypeFlags {
@@ -760,7 +941,10 @@ async function parseStudyRequest(request: NextRequest): Promise<
       include: IncludeFlags;
       counts: Counts;
       quizTypes: QuizTypeFlags;
+      existingContent: ExistingContent;
       attachment: AttachmentPayload | null;
+      generationId: string | null;
+      batchNumber: number | null;
     }
   | { ok: false; response: NextResponse }
 > {
@@ -774,8 +958,9 @@ async function parseStudyRequest(request: NextRequest): Promise<
         : "";
     const sourceType = normalizeSourceType(form.get("sourceType"));
     const include = parseInclude(form.get("include"));
-    const counts = parseCounts(form.get("counts"));
+    const counts = parseCounts(form.get("counts"), sourceText);
     const quizTypes = parseQuizTypes(form.get("quizTypes"));
+    const existingContent = parseExistingContent(form.get("existingContent"));
 
     const attachmentEntries = form.getAll("attachment");
     if (attachmentEntries.length > 1) {
@@ -862,7 +1047,9 @@ async function parseStudyRequest(request: NextRequest): Promise<
       include,
       counts,
       quizTypes,
+      existingContent,
       attachment,
+      ...parseGenerationMeta(request, form.get("generationMeta")),
     };
   }
 
@@ -921,9 +1108,11 @@ async function parseStudyRequest(request: NextRequest): Promise<
     explanationStyle: normalizeStyle(record.explanationStyle),
     subject: normalizeSubject(record.subject),
     include: parseInclude(record.include),
-    counts: parseCounts(record.counts),
+    counts: parseCounts(record.counts, sourceText),
     quizTypes: parseQuizTypes(record.quizTypes),
+    existingContent: parseExistingContent(record.existingContent),
     attachment: null,
+    ...parseGenerationMeta(request, record.generationMeta),
   };
 }
 
@@ -952,7 +1141,10 @@ export async function POST(request: NextRequest) {
       include,
       counts,
       quizTypes,
+      existingContent,
       attachment,
+      generationId,
+      batchNumber,
     } = parsedRequest;
 
     if (
@@ -967,7 +1159,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const openai = new OpenAI({ apiKey });
+    const openai = createOpenAIClient(apiKey);
 
     const quantityLines: string[] = [];
     if (include.vocabulary) {
@@ -1080,7 +1272,8 @@ VARIETY:
 * Return only the JSON fields requested by the schema.
 
 Requested amounts:
-${quantityLines.join("\n")}`;
+${quantityLines.join("\n")}
+${existingAvoidancePrompt(existingContent)}`;
 
     const userPrompt = `Source type: ${sourceType}
 
@@ -1093,6 +1286,29 @@ Create a clear study-set title and the requested study materials for Grade ${gra
 
     const schema = buildSchema(include);
     let rawContent = "";
+    let openaiResponded = false;
+
+    const baseDiagnostics = (): Omit<
+      StudyGenDiagnostics,
+      | "stage"
+      | "openaiResponded"
+      | "jsonParsed"
+      | "rawContentLength"
+      | "validatedCounts"
+      | "afterExistingFilterCounts"
+      | "droppedAsExistingDuplicates"
+      | "warningCount"
+    > => ({
+      generationId,
+      batchNumber,
+      requestedCounts: counts,
+      existingCounts: {
+        vocabulary: existingContent.vocabulary.length,
+        keyDefinitions: existingContent.keyDefinitions.length,
+        flashcards: existingContent.flashcards.length,
+        quizQuestions: existingContent.quizQuestions.length,
+      },
+    });
 
     if (attachment) {
       const dataUri = `data:${attachment.mimeType};base64,${attachment.buffer.toString("base64")}`;
@@ -1129,6 +1345,7 @@ Create a clear study-set title and the requested study materials for Grade ${gra
         },
       });
 
+      openaiResponded = true;
       rawContent = response.output_text ?? "";
     } else {
       const completion = await openai.chat.completions.create({
@@ -1147,12 +1364,43 @@ Create a clear study-set title and the requested study materials for Grade ${gra
         ],
       });
 
+      openaiResponded = true;
       rawContent = completion.choices[0]?.message?.content ?? "";
     }
 
     if (!rawContent) {
+      const diagnostics: StudyGenDiagnostics = {
+        ...baseDiagnostics(),
+        stage: "openai_empty_response",
+        openaiResponded,
+        jsonParsed: false,
+        rawContentLength: 0,
+        validatedCounts: {
+          vocabulary: 0,
+          keyDefinitions: 0,
+          flashcards: 0,
+          quiz: 0,
+        },
+        afterExistingFilterCounts: {
+          vocabulary: 0,
+          keyDefinitions: 0,
+          flashcards: 0,
+          quiz: 0,
+        },
+        droppedAsExistingDuplicates: {
+          vocabulary: 0,
+          keyDefinitions: 0,
+          flashcards: 0,
+          quiz: 0,
+        },
+        warningCount: 0,
+      };
+      logStudyGenDiagnostics(diagnostics);
       return NextResponse.json(
-        { error: "OpenAI returned an empty response. Please try again." },
+        {
+          error: "OpenAI returned an empty response. Please try again.",
+          diagnostics,
+        },
         { status: 500 }
       );
     }
@@ -1161,8 +1409,38 @@ Create a clear study-set title and the requested study materials for Grade ${gra
     try {
       parsed = JSON.parse(rawContent) as Record<string, unknown>;
     } catch {
+      const diagnostics: StudyGenDiagnostics = {
+        ...baseDiagnostics(),
+        stage: "json_parse_failed",
+        openaiResponded,
+        jsonParsed: false,
+        rawContentLength: rawContent.length,
+        validatedCounts: {
+          vocabulary: 0,
+          keyDefinitions: 0,
+          flashcards: 0,
+          quiz: 0,
+        },
+        afterExistingFilterCounts: {
+          vocabulary: 0,
+          keyDefinitions: 0,
+          flashcards: 0,
+          quiz: 0,
+        },
+        droppedAsExistingDuplicates: {
+          vocabulary: 0,
+          keyDefinitions: 0,
+          flashcards: 0,
+          quiz: 0,
+        },
+        warningCount: 0,
+      };
+      logStudyGenDiagnostics(diagnostics);
       return NextResponse.json(
-        { error: "The AI response was not valid JSON. Please try again." },
+        {
+          error: "The AI response was not valid JSON. Please try again.",
+          diagnostics,
+        },
         { status: 500 }
       );
     }
@@ -1173,20 +1451,37 @@ Create a clear study-set title and the requested study materials for Grade ${gra
       sourceText.slice(0, 60) ||
       "Study set";
 
-    const vocabulary = include.vocabulary
+    // Cross-batch filter uses "strong" matching so partial final batches
+    // (e.g. 21 of 71) are not emptied by soft topic-word overlap with earlier batches.
+    const existingVocabKeys = existingContent.vocabulary.map((t) => termKey(t));
+    const existingDefKeys = existingContent.keyDefinitions.map((t) =>
+      termKey(t),
+    );
+    const existingFlashKeys = existingContent.flashcards.map((c) =>
+      flashcardKey(c),
+    );
+    const existingQuizKeys = existingContent.quizQuestions.map((q) =>
+      quizKey(q),
+    );
+
+    const validatedVocabulary = include.vocabulary
       ? validateTerms(
           parsed.vocabulary,
           counts.vocabulary,
           warnings,
-          "Vocabulary terms"
+          "Vocabulary terms",
         )
       : [];
-
-    const blockedDefinitionKeys = new Set(
-      vocabulary.map((item) => normalizeCompareKey(item.definition))
+    const vocabulary = validatedVocabulary.filter(
+      (item) =>
+        !isDuplicateAgainstKeys(termKey(item), existingVocabKeys, "strong"),
     );
 
-    const keyDefinitions = include.keyDefinitions
+    const blockedDefinitionKeys = new Set(
+      vocabulary.map((item) => normalizeCompareKey(item.definition)),
+    );
+
+    const validatedKeyDefinitions = include.keyDefinitions
       ? validateTerms(
           parsed.keyDefinitions,
           counts.keyDefinitions,
@@ -1195,17 +1490,53 @@ Create a clear study-set title and the requested study materials for Grade ${gra
           {
             allowWhyItMatters: true,
             blockedDefinitionKeys,
-          }
+          },
         )
       : [];
+    const keyDefinitions = validatedKeyDefinitions.filter(
+      (item) =>
+        !isDuplicateAgainstKeys(termKey(item), existingDefKeys, "strong"),
+    );
 
-    const flashcards = include.flashcards
+    const validatedFlashcards = include.flashcards
       ? validateFlashcards(parsed.flashcards, counts.flashcards, warnings)
       : [];
+    const flashcards = validatedFlashcards.filter(
+      (item) =>
+        !isDuplicateAgainstKeys(
+          flashcardKey(item),
+          existingFlashKeys,
+          "strong",
+        ),
+    );
 
-    const quizQuestions = include.quiz
+    const validatedQuizQuestions = include.quiz
       ? validateQuiz(parsed.quizQuestions, counts.quiz, warnings, quizTypes)
       : [];
+    const quizQuestions = validatedQuizQuestions.filter(
+      (item) =>
+        !isDuplicateAgainstKeys(quizKey(item), existingQuizKeys, "strong"),
+    );
+
+    const validatedCounts = {
+      vocabulary: validatedVocabulary.length,
+      keyDefinitions: validatedKeyDefinitions.length,
+      flashcards: validatedFlashcards.length,
+      quiz: validatedQuizQuestions.length,
+    };
+    const afterExistingFilterCounts = {
+      vocabulary: vocabulary.length,
+      keyDefinitions: keyDefinitions.length,
+      flashcards: flashcards.length,
+      quiz: quizQuestions.length,
+    };
+    const droppedAsExistingDuplicates = {
+      vocabulary: validatedCounts.vocabulary - afterExistingFilterCounts.vocabulary,
+      keyDefinitions:
+        validatedCounts.keyDefinitions - afterExistingFilterCounts.keyDefinitions,
+      flashcards: validatedCounts.flashcards - afterExistingFilterCounts.flashcards,
+      quiz: validatedCounts.quiz - afterExistingFilterCounts.quiz,
+    };
 
     const hasAny =
       vocabulary.length > 0 ||
@@ -1213,15 +1544,94 @@ Create a clear study-set title and the requested study materials for Grade ${gra
       flashcards.length > 0 ||
       quizQuestions.length > 0;
 
+    const producedAnyValidated =
+      validatedCounts.vocabulary > 0 ||
+      validatedCounts.keyDefinitions > 0 ||
+      validatedCounts.flashcards > 0 ||
+      validatedCounts.quiz > 0;
+
     if (!hasAny) {
+      // Recoverable: model returned usable items, but all matched earlier batches.
+      // Do NOT hard-fail — that discarded successful prior batches on the client.
+      if (producedAnyValidated) {
+        const dupWarnings = [...warnings];
+        dupWarnings.push(
+          "All items in this batch matched earlier content and were removed. The client may retry this batch only.",
+        );
+        const diagnostics: StudyGenDiagnostics = {
+          ...baseDiagnostics(),
+          stage: "all_filtered_as_existing_duplicates",
+          openaiResponded,
+          jsonParsed: true,
+          rawContentLength: rawContent.length,
+          validatedCounts,
+          afterExistingFilterCounts,
+          droppedAsExistingDuplicates,
+          warningCount: dupWarnings.length,
+        };
+        logStudyGenDiagnostics(diagnostics);
+        return NextResponse.json({
+          title,
+          vocabulary: [],
+          keyDefinitions: [],
+          flashcards: [],
+          quizQuestions: [],
+          warnings: dupWarnings,
+          diagnostics,
+          filterReason: "all_existing_duplicates",
+        });
+      }
+
+      const diagnostics: StudyGenDiagnostics = {
+        ...baseDiagnostics(),
+        stage: "validation_empty",
+        openaiResponded,
+        jsonParsed: true,
+        rawContentLength: rawContent.length,
+        validatedCounts,
+        afterExistingFilterCounts,
+        droppedAsExistingDuplicates,
+        warningCount: warnings.length,
+      };
+      logStudyGenDiagnostics(diagnostics);
       return NextResponse.json(
         {
           error:
             "The AI response could not be turned into study materials. Please try again.",
+          diagnostics,
         },
-        { status: 500 }
+        { status: 500 },
       );
     }
+
+    if (
+      droppedAsExistingDuplicates.vocabulary > 0 ||
+      droppedAsExistingDuplicates.keyDefinitions > 0 ||
+      droppedAsExistingDuplicates.flashcards > 0 ||
+      droppedAsExistingDuplicates.quiz > 0
+    ) {
+      warnings.push(
+        `Removed ${
+          droppedAsExistingDuplicates.vocabulary +
+          droppedAsExistingDuplicates.keyDefinitions +
+          droppedAsExistingDuplicates.flashcards +
+          droppedAsExistingDuplicates.quiz
+        } item(s) that matched earlier batches.`,
+      );
+    }
+
+    const diagnostics: StudyGenDiagnostics = {
+      ...baseDiagnostics(),
+      stage: "ok",
+      openaiResponded,
+      jsonParsed: true,
+      rawContentLength: rawContent.length,
+      validatedCounts,
+      afterExistingFilterCounts,
+      droppedAsExistingDuplicates,
+      warningCount: warnings.length,
+    };
+    logStudyGenDiagnostics(diagnostics);
 
     return NextResponse.json({
       title,
@@ -1230,15 +1640,13 @@ Create a clear study-set title and the requested study materials for Grade ${gra
       flashcards,
       quizQuestions,
       warnings,
+      diagnostics,
     });
   } catch (error) {
+    logOpenAIApiError("Study generate API error", error);
+
     const err = error instanceof Error ? error : new Error(String(error));
     const message = err.message.toLowerCase();
-    console.error("Study generate API error:", {
-      message: err.message,
-      cause: err.cause,
-      stack: err.stack,
-    });
 
     if (
       message.includes("valid image") ||

@@ -1,6 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import {
+  backfillActivitiesFromStudySets,
+  loadCoachStore,
+  saveCoachStore,
+} from "../coach/storage";
+import { recordActivitiesFromStudySetChange } from "../coach/recordActivity";
 import DefinitionsView from "./DefinitionsView";
 import FlashcardList from "./FlashcardList";
 import FlashcardMode from "./FlashcardMode";
@@ -23,6 +29,19 @@ import type {
 } from "./types";
 import styles from "./study.module.css";
 
+export type StudyOpenRequest = {
+  setId: string;
+  target:
+    | "overview"
+    | "flashcards"
+    | "vocabulary"
+    | "definitions"
+    | "quiz"
+    | "progress"
+    | "quiz-review";
+  reviewQuestionIds?: string[];
+};
+
 type StudyToolsProps = {
   defaultSubject: Subject;
   defaultGrade: Grade;
@@ -32,6 +51,8 @@ type StudyToolsProps = {
   learningCards: LearningCardOption[];
   draft: StudyDraft;
   onDraftConsumed: () => void;
+  openRequest?: StudyOpenRequest | null;
+  onOpenRequestConsumed?: () => void;
 };
 
 type StudyView =
@@ -43,7 +64,7 @@ type StudyView =
   | { name: "definitions"; setId: string }
   | { name: "flashcards"; setId: string }
   | { name: "flashcard-list"; setId: string }
-  | { name: "quiz"; setId: string; attemptId?: string }
+  | { name: "quiz"; setId: string; attemptId?: string; reviewQuestionIds?: string[] }
   | { name: "progress"; setId: string };
 
 export default function StudyTools({
@@ -55,6 +76,8 @@ export default function StudyTools({
   learningCards,
   draft,
   onDraftConsumed,
+  openRequest = null,
+  onOpenRequestConsumed,
 }: StudyToolsProps) {
   const [view, setView] = useState<StudyView>({ name: "home" });
   const [studySets, setStudySets] = useState<StudySet[]>([]);
@@ -64,7 +87,9 @@ export default function StudyTools({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    setStudySets(loadStudySets());
+    const sets = loadStudySets();
+    setStudySets(sets);
+    saveCoachStore(backfillActivitiesFromStudySets(loadCoachStore(), sets));
     setStorageReady(true);
   }, []);
 
@@ -80,15 +105,49 @@ export default function StudyTools({
     onDraftConsumed();
   }, [draft, onDraftConsumed]);
 
+  useEffect(() => {
+    if (!openRequest || !storageReady) return;
+    const exists = studySets.some((set) => set.id === openRequest.setId);
+    if (!exists) {
+      onOpenRequestConsumed?.();
+      return;
+    }
+    const { setId, target, reviewQuestionIds } = openRequest;
+    if (target === "quiz-review") {
+      setView({
+        name: "quiz",
+        setId,
+        reviewQuestionIds: reviewQuestionIds ?? [],
+      });
+    } else if (target === "quiz") {
+      setView({ name: "quiz", setId });
+    } else if (target === "flashcards") {
+      setView({ name: "flashcards", setId });
+    } else if (target === "vocabulary") {
+      setView({ name: "vocabulary", setId });
+    } else if (target === "definitions") {
+      setView({ name: "definitions", setId });
+    } else if (target === "progress") {
+      setView({ name: "progress", setId });
+    } else {
+      setView({ name: "overview", setId });
+    }
+    onOpenRequestConsumed?.();
+  }, [openRequest, storageReady, studySets, onOpenRequestConsumed]);
+
   const getSet = useCallback(
     (id: string) => studySets.find((set) => set.id === id) ?? null,
     [studySets]
   );
 
   function updateStudySet(next: StudySet) {
-    setStudySets((prev) =>
-      prev.map((set) => (set.id === next.id ? next : set))
-    );
+    setStudySets((prev) => {
+      const previous = prev.find((set) => set.id === next.id) ?? null;
+      saveCoachStore(
+        recordActivitiesFromStudySetChange(loadCoachStore(), previous, next)
+      );
+      return prev.map((set) => (set.id === next.id ? next : set));
+    });
   }
 
   function deleteStudySet(id: string) {
@@ -126,6 +185,14 @@ export default function StudyTools({
       }
       return;
     }
+    if (tool === "vocabulary") {
+      setView({ name: "vocabulary", setId: studySet.id });
+      return;
+    }
+    if (tool === "definitions") {
+      setView({ name: "definitions", setId: studySet.id });
+      return;
+    }
     if (tool === "flashcards") {
       setView({ name: "flashcards", setId: studySet.id });
       return;
@@ -155,6 +222,9 @@ export default function StudyTools({
           }}
           onCreated={(set, warnings) => {
             setStudySets((prev) => [set, ...prev]);
+            saveCoachStore(
+              recordActivitiesFromStudySetChange(loadCoachStore(), null, set)
+            );
             setCreateDraft(null);
             setWarning(
               warnings.length > 0
@@ -244,6 +314,7 @@ export default function StudyTools({
           <DefinitionsView
             studySet={studySet}
             onBack={() => setView({ name: "overview", setId: studySet.id })}
+            onUpdate={updateStudySet}
           />
         </div>
       );
@@ -258,6 +329,7 @@ export default function StudyTools({
             onOpenList={() =>
               setView({ name: "flashcard-list", setId: studySet.id })
             }
+            onUpdate={updateStudySet}
           />
         </div>
       );
@@ -278,9 +350,10 @@ export default function StudyTools({
       return (
         <div className={styles.studyShell}>
           <QuizMode
-            key={`${studySet.id}-${view.attemptId ?? "new"}`}
+            key={`${studySet.id}-${view.attemptId ?? "new"}-${(view.reviewQuestionIds ?? []).join(",")}`}
             studySet={studySet}
             initialAttemptId={view.attemptId ?? null}
+            initialReviewQuestionIds={view.reviewQuestionIds ?? null}
             onBack={() => setView({ name: "overview", setId: studySet.id })}
             onUpdate={updateStudySet}
           />
@@ -299,6 +372,33 @@ export default function StudyTools({
             }
             onOpenAttempt={(attemptId) =>
               setView({ name: "quiz", setId: studySet.id, attemptId })
+            }
+            onReviewMissed={(questionIds) =>
+              setView({
+                name: "quiz",
+                setId: studySet.id,
+                reviewQuestionIds: questionIds,
+              })
+            }
+            onOpenFlashcards={() =>
+              setView({ name: "flashcards", setId: studySet.id })
+            }
+            onOpenLearn={() => {
+              const hasVocab = studySet.vocabulary.length > 0;
+              const hasDefs = studySet.keyDefinitions.length > 0;
+              if (hasVocab && hasDefs) {
+                setView({ name: "learn", setId: studySet.id });
+              } else if (hasVocab) {
+                setView({ name: "vocabulary", setId: studySet.id });
+              } else {
+                setView({ name: "definitions", setId: studySet.id });
+              }
+            }}
+            onOpenVocabulary={() =>
+              setView({ name: "vocabulary", setId: studySet.id })
+            }
+            onOpenDefinitions={() =>
+              setView({ name: "definitions", setId: studySet.id })
             }
           />
         </div>
