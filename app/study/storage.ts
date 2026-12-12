@@ -218,6 +218,10 @@ function sanitizeStudySet(value: unknown): StudySet | null {
     id: value.id,
     title: value.title.slice(0, 160),
     subject: (value.subject as StudySet["subject"]) || "general",
+    customCategoryId:
+      typeof value.customCategoryId === "string" && value.customCategoryId
+        ? value.customCategoryId
+        : null,
     grade: (value.grade as StudySet["grade"]) || "8",
     explanationStyle:
       (value.explanationStyle as StudySet["explanationStyle"]) || "normal",
@@ -243,6 +247,17 @@ function sanitizeStudySet(value: unknown): StudySet | null {
       ? (value.reviewStats as StudySet["reviewStats"])
       : undefined,
   };
+}
+
+/** Clears category associations without deleting study sets. */
+export function clearStudySetCategory(categoryId: string): StudySet[] {
+  const next = loadStudySets().map((set) =>
+    set.customCategoryId === categoryId
+      ? { ...set, customCategoryId: null, updatedAt: new Date().toISOString() }
+      : set,
+  );
+  saveStudySets(next);
+  return next;
 }
 
 export function loadStudySets(): StudySet[] {

@@ -18,9 +18,117 @@
   pointer-events: none;
 }
 
+.orgLayout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+  width: 100%;
+}
+
 .tutorPage {
-  max-width: var(--max-width);
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
+  min-width: 0;
+}
+
+.chatPage {
+  max-width: none;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: auto auto minmax(280px, 1fr) auto;
+  min-height: calc(100dvh - 160px);
+  gap: 0.75rem;
+}
+
+@media (max-width: 900px) {
+  .orgLayout {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+}
+
+.chatToolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.chatTitle {
+  font-family: var(--font-display), Georgia, serif;
+  font-size: 1.45rem;
+  margin: 0;
+}
+
+.chatLead,
+.chatEmpty {
+  margin: 0.2rem 0 0;
+  color: var(--color-muted);
+  font-size: 0.92rem;
+}
+
+.chatHistory {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 0.25rem 0.15rem 0.5rem;
+  min-height: 0;
+}
+
+.chatTurn {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.studentMessage,
+.tutorMessage {
+  max-width: min(100%, 38rem);
+  line-height: 1.55;
+}
+
+.studentMessage {
+  justify-self: end;
+  background: var(--color-primary);
+  color: #fff;
+  padding: 0.65rem 0.85rem;
+  border-radius: 16px 16px 4px 16px;
+}
+
+.studentMessage p {
+  margin: 0;
+  color: #fff;
+}
+
+.tutorMessage {
+  justify-self: start;
+  color: var(--color-text);
+  padding: 0.15rem 0.1rem;
+}
+
+.chatComposer {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+@media (max-width: 640px) {
+  .chatPage {
+    min-height: calc(100dvh - 168px);
+  }
+
+  .studentMessage,
+  .tutorMessage {
+    max-width: 92%;
+  }
 }
 
 .hero {
@@ -113,6 +221,165 @@
   border-top: 1px solid var(--color-border);
 }
 
+.composerTools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.prefsWrap {
+  position: relative;
+}
+
+.prefsButton {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.prefsButton:hover,
+.prefsButton[aria-expanded="true"] {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-heading);
+}
+
+.prefsButton:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.prefsMenu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: min(280px, 72vw);
+  padding: 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+  z-index: 8;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.prefsLabel {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--color-muted);
+}
+
+.prefsChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.prefsChoice {
+  min-height: 32px;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.prefsChoice:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-heading);
+}
+
+.prefsChoiceOn {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.prefsHint {
+  margin: 0 0 0.2rem;
+  color: var(--color-muted);
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
+.fileList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.fileItem {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.fileThumb {
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: 5px;
+}
+
+.fileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-heading);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.fileMeta,
+.fileCapacity {
+  color: var(--color-muted);
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.fileCapacity {
+  margin: 0;
+}
+
+.fileRemove {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+  padding: 0.15rem 0.3rem;
+  border-radius: 6px;
+}
+
+.fileRemove:hover {
+  color: var(--color-heading);
+  background: var(--color-surface-hover);
+}
+
 .attachButton,
 .sendButton,
 .retryButton,
@@ -126,8 +393,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 42px;
-  padding: 0 0.95rem;
+  min-height: 36px;
+  padding: 0 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
   background: var(--color-surface);

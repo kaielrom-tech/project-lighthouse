@@ -30,9 +30,11 @@ import {
   type BuilderStep,
 } from "./builder/types";
 import styles from "./study.module.css";
+import type { PendingUpload } from "@/app/components/MultiFileDropzone";
 
 type StudySetBuilderProps = {
   defaultSubject: Subject;
+  defaultCustomCategoryId?: string | null;
   defaultGrade: Grade;
   defaultExplanationStyle: ExplanationStyle;
   learningCards: LearningCardOption[];
@@ -43,6 +45,7 @@ type StudySetBuilderProps = {
 
 export default function StudySetBuilder({
   defaultSubject,
+  defaultCustomCategoryId = null,
   defaultGrade,
   defaultExplanationStyle,
   learningCards,
@@ -59,6 +62,7 @@ export default function StudySetBuilder({
   );
   const [phase, setPhase] = useState<"steps" | "generating">("steps");
   const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<PendingUpload[]>([]);
   const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -126,7 +130,7 @@ export default function StudySetBuilder({
 
   function handleCancel() {
     if (
-      builderHasEnteredWork(builder, Boolean(file)) &&
+      builderHasEnteredWork(builder, files.length > 0 || Boolean(file)) &&
       !window.confirm(
         "Discard this study set setup? Your entered material will be lost."
       )
@@ -138,6 +142,7 @@ export default function StudySetBuilder({
 
   function handleSourceSelect(sourceType: SourceType) {
     setFile(null);
+    setFiles([]);
     setFileError(null);
     if (filePreviewUrl) {
       URL.revokeObjectURL(filePreviewUrl);
@@ -205,8 +210,8 @@ export default function StudySetBuilder({
         sourceLabel: `Learning card: ${card.title}`,
       };
     }
-    if (!file) {
-      setError("Please upload a PDF or image.");
+    if (files.length === 0 && !file) {
+      setError("Please upload at least one file.");
       return null;
     }
     const notes = builder.fileNotes.trim();
@@ -220,7 +225,10 @@ export default function StudySetBuilder({
       sourceText:
         parts.join("\n\n") ||
         "Create study materials based on the uploaded school document.",
-      sourceLabel: `File: ${file.name}`,
+      sourceLabel:
+        files.length > 1
+          ? `Files: ${files.map((item) => item.name).join(", ")}`
+          : `File: ${files[0]?.name ?? file?.name ?? "upload"}`,
     };
   }
 
@@ -297,7 +305,11 @@ export default function StudySetBuilder({
           trueFalse: builder.quizTrueFalse,
           shortAnswer: builder.quizShortAnswer,
         },
-        file: source.sourceType === "file" ? file : null,
+        file: source.sourceType === "file" ? files[0]?.file ?? file : null,
+        files:
+          source.sourceType === "file"
+            ? files.map((item) => item.file)
+            : null,
         generationId,
         onProgress: (progress) => {
           // Ignore progress from a superseded / stale job.
@@ -315,6 +327,7 @@ export default function StudySetBuilder({
         id: createStudyId("set"),
         title: title.trim() || data.title || source.sourceLabel.slice(0, 80),
         subject: builder.subject,
+        customCategoryId: defaultCustomCategoryId,
         grade: builder.grade,
         explanationStyle: builder.explanationStyle,
         sourceType: source.sourceType,
@@ -385,6 +398,7 @@ export default function StudySetBuilder({
           notes={builder.notes}
           selectedCardId={builder.selectedCardId}
           file={file}
+          files={files}
           filePreviewUrl={filePreviewUrl}
           fileNotes={builder.fileNotes}
           fileFocus={builder.fileFocus}
@@ -424,6 +438,16 @@ export default function StudySetBuilder({
             if (nextFile && !builder.titleEdited) {
               updateBuilder({
                 title: suggestTitle(builder, nextFile.name),
+              });
+            }
+          }}
+          onFilesChange={(nextFiles) => {
+            setFiles(nextFiles);
+            setFile(nextFiles[0]?.file ?? null);
+            setFileError(null);
+            if (nextFiles[0] && !builder.titleEdited) {
+              updateBuilder({
+                title: suggestTitle(builder, nextFiles[0].name),
               });
             }
           }}

@@ -14,6 +14,8 @@ const TYPE_LABELS: Record<AssignmentType, string> = {
   study_set: "Study Set",
   ai_tutor: "AI Tutor Task",
   short_answer: "Written Assignment",
+  game: "Study Game",
+  practice: "Practice",
 };
 
 type AssignmentBuilderProps = {
@@ -200,6 +202,37 @@ export default function AssignmentBuilder({
       return null;
     }
 
+    if (assignmentType === "game" || assignmentType === "practice") {
+      const questions =
+        selectedSet?.quizQuestions.length
+          ? selectedSet.quizQuestions
+          : manualQuestions;
+      return {
+        contentPayload: {
+          quizQuestions: questions,
+          gameDefinition:
+            assignmentType === "game"
+              ? {
+                  type: "trivia",
+                  title: title || "Study Game",
+                  instructions: instructions || "Answer each question.",
+                  difficulty: "medium",
+                  items: questions.map((question) => ({
+                    id: question.id,
+                    prompt: question.question,
+                    answer: question.correctAnswer,
+                    choices: question.choices ?? [],
+                    category: question.topic,
+                  })),
+                }
+              : undefined,
+          title,
+        },
+        contentTitle: title || TYPE_LABELS[assignmentType],
+        sourceLocalId: selectedSet?.id ?? null,
+      };
+    }
+
     if (assignmentType === "study_set") {
       if (!selectedSet) {
         setError("Select a Study Set to assign.");
@@ -344,7 +377,10 @@ export default function AssignmentBuilder({
         />
       </label>
 
-      {(assignmentType === "quiz" || assignmentType === "study_set") && (
+      {(assignmentType === "quiz" ||
+        assignmentType === "study_set" ||
+        assignmentType === "game" ||
+        assignmentType === "practice") && (
         <>
           <label className={styles.field}>
             <span className={styles.fieldLabel}>Attempts allowed</span>
@@ -371,7 +407,9 @@ export default function AssignmentBuilder({
         </>
       )}
 
-      {assignmentType === "quiz" ? (
+      {assignmentType === "quiz" ||
+      assignmentType === "game" ||
+      assignmentType === "practice" ? (
         <section className={styles.section}>
           <h3 className={styles.sectionTitle}>Quiz content</h3>
           <p className={styles.hint}>

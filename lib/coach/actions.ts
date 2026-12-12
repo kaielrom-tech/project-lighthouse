@@ -41,8 +41,24 @@ export type CoachResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: string; status: number };
 
-function fail(status = 500, error = "Something went wrong. Please try again."): CoachResult<never> {
+function fail(
+  status = 500,
+  error = "Personal Coach is temporarily unavailable. Please try again.",
+): CoachResult<never> {
   return { ok: false, error, status };
+}
+
+function coachStoreError(code?: string): CoachResult<never> {
+  if (code === "42P01" || code === "PGRST205") {
+    return fail(
+      503,
+      "Personal Coach tables are not available yet. Apply the coach migration, then retry.",
+    );
+  }
+  return fail(
+    503,
+    "Personal Coach could not reach the database. Check your connection and retry.",
+  );
 }
 
 async function requireOwner(): Promise<UserProfile> {
@@ -76,7 +92,7 @@ export async function listTasks(
 
     if (error) {
       console.error("[coach] listTasks failed", { code: error.code });
-      return fail();
+      return coachStoreError(error.code);
     }
 
     const tasks = ((data ?? []) as CoachTaskRow[]).map(mapTaskRow);

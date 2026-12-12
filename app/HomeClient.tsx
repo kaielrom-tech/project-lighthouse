@@ -14,12 +14,34 @@ import { useSearchParams } from "next/navigation";
 import AppHeader from "./components/AppHeader";
 import type { AppArea } from "./components/AppHeader";
 import OnboardingRedirect from "./components/OnboardingRedirect";
-import WelcomeHero from "./components/WelcomeHero";
+import PersonalizedDashboard from "./components/PersonalizedDashboard";
+import StudyGames from "./games/StudyGames";
+import LighthousePets from "./pets/LighthousePets";
+import { resolveUploadMimeType } from "@/lib/uploads/limits";
+import { awardPetXp } from "@/lib/pets/client";
+import {
+  appendPendingUploads,
+  type PendingUpload,
+} from "./components/MultiFileDropzone";
+import {
+  ACCEPT_UPLOAD_TYPES,
+  MAX_UPLOAD_FILES,
+  formatUploadSize,
+} from "@/lib/uploads/limits";
+import {
+  loadPreferences,
+  savePreferences,
+} from "@/lib/preferences/client";
+import type {
+  ResponseLength,
+  TutoringStyle,
+} from "@/lib/preferences/types";
 import PersonalCoach from "./coach/PersonalCoach";
 import type { StudyOpenRequest } from "./study/StudyTools";
-import SubjectNav from "./components/SubjectNav";
+import OrganizationRail from "./components/OrganizationRail";
 import { SubjectIcon } from "./components/SubjectNav";
-import type { SubjectFilter } from "./components/SubjectNav";
+import { matchesOrganizationFilter } from "@/lib/categories/types";
+import type { OrganizationFilter } from "@/lib/categories/types";
 import { getExampleQuestions } from "./exampleQuestions";
 import Markdown from "./Markdown";
 import StudyTools from "./study/StudyTools";
@@ -70,12 +92,16 @@ type CardAttachment = {
 };
 
 type LearningCard = {
+  attachmentTurnId?: string;
   id: string;
   subject: Subject;
+  /** Optional user category. Cleared when the category is deleted; content remains. */
+  customCategoryId?: string | null;
   grade: Grade;
   explanationStyle: ExplanationStyle;
   turns: LearningTurn[];
   attachment: CardAttachment | null;
+  attachments: CardAttachment[];
 };
 
 type ChatMessage = {
@@ -84,7 +110,6 @@ type ChatMessage = {
 };
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
-const ACCEPT_FILE_TYPES = "application/pdf,image/png,image/jpeg,image/webp";
 const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
   "image/png",
@@ -145,12 +170,6 @@ function createCardId() {
   return `q-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function resolveAllowedMimeType(file: File): string | null {
   if (ALLOWED_MIME_TYPES.has(file.type)) {
     return file.type;
@@ -170,16 +189,16 @@ function PaperclipIcon({ className }: { className?: string }) {
     <svg
       className={className}
       viewBox="0 0 24 24"
-      width="20"
-      height="20"
+      width="18"
+      height="18"
       fill="none"
       aria-hidden="true"
       focusable="false"
     >
       <path
-        d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+        d="M21 8.5 12.5 17a3.5 3.5 0 0 1-5-5L16 3.5a2.5 2.5 0 0 1 3.5 3.5L11 15.5"
         stroke="currentColor"
-        strokeWidth="1.8"
+        strokeWidth="1.7"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -229,8 +248,7 @@ export default function Home() {
   const [explanationStyle, setExplanationStyle] =
     useState<ExplanationStyle>("normal");
   const [selectedSubject, setSelectedSubject] = useState<Subject>("general");
-  const [activeSubjectFilter, setActiveSubjectFilter] =
-    useState<SubjectFilter>("all");
+  const [orgFilter, setOrgFilter] = useState<OrganizationFilter>({ kind: "all" });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [activeArea, setActiveArea] = useState<AppArea>("tutor");
   const [studyDraft, setStudyDraft] = useState<StudyDraft>(null);
@@ -238,19 +256,75 @@ export default function Home() {
     useState<StudyOpenRequest | null>(null);
   const [pendingAttachment, setPendingAttachment] =
     useState<CardAttachment | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<PendingUpload[]>([]);
+  const [responseLength, setResponseLength] =
+    useState<ResponseLength>("balanced");
+  const [tutoringStyle, setTutoringStyle] =
+    useState<TutoringStyle>("explanation");
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const prefsRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingFileRef = useRef<File | null>(null);
+  const chatHistoryRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const [conversationId, setConversationId] = useState<string | null>(null);
 
   useEffect(() => {
     const area = searchParams.get("area");
-    if (area === "tutor" || area === "study" || area === "coach") {
+    if (
+      area === "tutor" ||
+      area === "study" ||
+      area === "coach" ||
+      area === "games" ||
+      area === "pets"
+    ) {
       setActiveArea(area);
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    void loadPreferences().then((prefs) => {
+      setResponseLength(prefs.responseLength);
+      setTutoringStyle(prefs.tutoringStyle);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!prefsOpen) return;
+    function onPointer(event: MouseEvent) {
+      if (!prefsRef.current?.contains(event.target as Node)) {
+        setPrefsOpen(false);
+      }
+    }
+    function onKey(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") setPrefsOpen(false);
+    }
+    window.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [prefsOpen]);
+
+  function addTutorFiles(list: FileList | File[]) {
+    const result = appendPendingUploads(pendingFiles, Array.from(list));
+    setPendingFiles(result.files);
+    setAttachError(result.error);
+    focusQuestionInput();
+  }
+
+  function removeTutorFile(id: string) {
+    const target = pendingFiles.find((item) => item.id === id);
+    if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+    setPendingFiles((current) => current.filter((item) => item.id !== id));
+    setAttachError(null);
+  }
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
   const latestTurnRef = useRef<HTMLDivElement | null>(null);
   const pendingPreviewUrlRef = useRef<string | null>(null);
@@ -258,13 +332,22 @@ export default function Home() {
   const dragDepthRef = useRef(0);
   const focusTimerRef = useRef<number | null>(null);
   const hasCards = cards.length > 0;
+  const conversationCard =
+    cards.find((card) => card.id === conversationId) ?? null;
+
+  useEffect(() => {
+    if (tutoringStyle !== "conversation") return;
+    const pane = chatHistoryRef.current;
+    if (pane && stickToBottomRef.current) {
+      pane.scrollTop = pane.scrollHeight;
+    }
+  }, [cards, tutoringStyle, conversationId, isSubmitting]);
 
   cardsRef.current = cards;
 
-  const visibleCards =
-    activeSubjectFilter === "all"
-      ? cards
-      : cards.filter((card) => card.subject === activeSubjectFilter);
+  const visibleCards = cards.filter((card) =>
+    matchesOrganizationFilter(orgFilter, card),
+  );
 
   const exampleQuestions = getExampleQuestions(
     selectedSubject,
@@ -272,11 +355,13 @@ export default function Home() {
     explanationStyle
   ).slice(0, 4);
 
-  const showExamples = !hasCards && activeSubjectFilter !== "all";
+  const showExamples = !hasCards && orgFilter.kind === "subject";
   const emptyFilterMessage =
-    activeSubjectFilter === "all"
+    orgFilter.kind === "all"
       ? "No questions yet."
-      : `No ${SUBJECT_LABELS[activeSubjectFilter].toLowerCase()} questions yet.`;
+      : orgFilter.kind === "subject"
+        ? `No ${SUBJECT_LABELS[orgFilter.subject as Subject].toLowerCase()} questions yet.`
+        : "No questions in this category yet.";
 
   function prefersReducedMotion() {
     if (typeof window === "undefined") return false;
@@ -407,15 +492,26 @@ export default function Home() {
       size: file.size,
       previewUrl,
     });
+    setPendingFiles((current) => {
+      if (current.length >= 10) return current;
+      return [
+        ...current,
+        {
+          id:
+            typeof crypto !== "undefined" && "randomUUID" in crypto
+              ? crypto.randomUUID()
+              : `f-${Date.now()}`,
+          file,
+          name: file.name || "attachment",
+          mimeType,
+          size: file.size,
+          previewUrl,
+          status: "ready",
+        },
+      ];
+    });
 
     focusQuestionInput();
-  }
-
-  function handleFileInputChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    selectAttachment(file);
   }
 
   function handleDragEnter(event: DragEvent<HTMLDivElement>) {
@@ -446,23 +542,42 @@ export default function Home() {
     dragDepthRef.current = 0;
     setIsDragging(false);
 
-    const file = event.dataTransfer.files?.[0];
-    if (!file) return;
-    selectAttachment(file);
+    const dropped = Array.from(event.dataTransfer.files ?? []);
+    for (const file of dropped) selectAttachment(file);
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     const items = event.clipboardData?.items;
     if (!items) return;
-
+    const pasted: File[] = [];
     for (const item of items) {
       if (item.kind !== "file") continue;
       const file = item.getAsFile();
-      if (!file) continue;
-      event.preventDefault();
-      selectAttachment(file);
-      return;
+      if (file) pasted.push(file);
     }
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    setPendingFiles((current) => {
+      const next = [...current];
+      for (const file of pasted) {
+        if (next.length >= 10) break;
+        const mime = resolveUploadMimeType(file);
+        if (!mime || mime === "application/unsupported-office") continue;
+        next.push({
+          id:
+            typeof crypto !== "undefined" && "randomUUID" in crypto
+              ? crypto.randomUUID()
+              : `f-${Date.now()}`,
+          file,
+          name: file.name || "attachment",
+          mimeType: mime,
+          size: file.size,
+          previewUrl: mime.startsWith("image/") ? URL.createObjectURL(file) : null,
+          status: "ready",
+        });
+      }
+      return next;
+    });
   }
 
   function updateTurn(
@@ -504,14 +619,35 @@ export default function Home() {
     return messages;
   }
 
-  function handleSubjectNavChange(value: SubjectFilter) {
-    if (value === "all") {
-      setActiveSubjectFilter("all");
-      return;
+  function handleOrgFilterChange(filter: OrganizationFilter) {
+    setOrgFilter(filter);
+    if (filter.kind === "subject") {
+      setSelectedSubject(filter.subject as Subject);
     }
-    setSelectedSubject(value);
-    setActiveSubjectFilter(value);
   }
+
+  useEffect(() => {
+    function onCategoryDeleted(event: Event) {
+      const detail = (event as CustomEvent<{ id?: string }>).detail;
+      const id = detail?.id;
+      if (!id) return;
+      setCards((prev) =>
+        prev.map((card) =>
+          card.customCategoryId === id
+            ? { ...card, customCategoryId: null }
+            : card,
+        ),
+      );
+      setOrgFilter((current) =>
+        current.kind === "custom" && current.categoryId === id
+          ? { kind: "all" }
+          : current,
+      );
+    }
+    window.addEventListener("lighthouse-category-deleted", onCategoryDeleted);
+    return () =>
+      window.removeEventListener("lighthouse-category-deleted", onCategoryDeleted);
+  }, []);
 
   async function fetchTurnAnswer(card: LearningCard, turnId: string) {
     updateTurn(card.id, turnId, {
@@ -524,23 +660,37 @@ export default function Home() {
       const messages = buildMessagesForTurn(card, turnId);
       let response: Response;
 
-      if (card.attachment) {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const sendAttachments =
+        (card.attachments?.length || card.attachment) &&
+        (!card.attachmentTurnId || card.attachmentTurnId === turnId);
+
+      if (sendAttachments) {
         const formData = new FormData();
         formData.append("messages", JSON.stringify(messages));
         formData.append("grade", card.grade);
         formData.append("explanationStyle", card.explanationStyle);
         formData.append("subject", card.subject);
-        formData.append(
-          "attachment",
-          card.attachment.file,
-          card.attachment.name
-        );
-        formData.append("attachmentFilename", card.attachment.name);
-        formData.append("attachmentMimeType", card.attachment.mimeType);
+        formData.append("responseLength", responseLength);
+        formData.append("tutoringStyle", tutoringStyle);
+        formData.append("stream", "1");
+        const files =
+          card.attachments?.length > 0
+            ? card.attachments
+            : card.attachment
+              ? [card.attachment]
+              : [];
+        for (const item of files) {
+          formData.append("attachment", item.file, item.name);
+        }
 
         response = await fetch("/api/chat", {
           method: "POST",
           body: formData,
+          signal: controller.signal,
         });
       } else {
         response = await fetch("/api/chat", {
@@ -551,36 +701,96 @@ export default function Home() {
             grade: card.grade,
             explanationStyle: card.explanationStyle,
             subject: card.subject,
+            responseLength,
+            tutoringStyle,
+            stream: true,
           }),
+          signal: controller.signal,
         });
       }
 
-      const data = await response.json();
-
       if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
         throw new Error(
           data.error ?? "Something went wrong. Please try again."
         );
       }
 
-      const followUps = Array.isArray(data.followUps)
-        ? data.followUps.filter(
-            (item: unknown): item is string =>
-              typeof item === "string" && item.trim().length > 0
-          )
-        : [];
+      const reader = response.body?.getReader();
+      if (!reader) {
+        throw new Error("The tutor response could not be read.");
+      }
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let reply = "";
+      let followUps: string[] = [];
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          const line = part.replace(/^data:\s*/, "").trim();
+          if (!line) continue;
+          const event = JSON.parse(line) as {
+            type?: string;
+            reply?: string;
+            followUps?: string[];
+            error?: string;
+            metrics?: Record<string, unknown>;
+          };
+          if (event.type === "error") {
+            throw new Error(event.error ?? "Something went wrong.");
+          }
+          if (typeof event.reply === "string") {
+            reply = event.reply;
+            updateTurn(card.id, turnId, {
+              answer: reply,
+              status: event.type === "done" ? "ready" : "loading",
+            });
+          }
+          if (event.type === "done" && event.metrics) {
+            try {
+              sessionStorage.setItem("lh-last-chat-metrics", JSON.stringify(event.metrics));
+            } catch {
+              // Metrics are optional.
+            }
+          }
+          if (event.type === "done" && Array.isArray(event.followUps)) {
+            followUps = event.followUps.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            );
+          }
+        }
+      }
 
       updateTurn(card.id, turnId, {
-        answer: data.reply,
+        answer: reply,
         followUps: followUps.slice(0, 3),
-        status: "ready",
-        error: null,
+        status: reply ? "ready" : "error",
+        error: reply ? null : "The tutor returned an empty response.",
       });
+      if (reply) void awardPetXp("tutor", 6);
 
       requestAnimationFrame(() => {
+        if (tutoringStyle === "conversation") {
+          const pane = chatHistoryRef.current;
+          if (pane && stickToBottomRef.current) {
+            pane.scrollTop = pane.scrollHeight;
+          }
+          return;
+        }
         scrollLatestTurnIntoView();
       });
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        updateTurn(card.id, turnId, {
+          status: "ready",
+          error: null,
+        });
+        return;
+      }
       const message =
         err instanceof Error
           ? err.message
@@ -597,17 +807,23 @@ export default function Home() {
 
     const trimmed = input.trim();
     if (isSubmitting) return;
-    if (!trimmed && !pendingAttachment) return;
+    if (!trimmed && pendingFiles.length === 0 && !pendingAttachment) return;
 
     const questionText = trimmed || DEFAULT_FILE_PROMPT;
     const turnId = createCardId();
-    const cardId = createCardId();
-    const attachmentForCard = pendingAttachment
-      ? {
-          ...pendingAttachment,
-          file: pendingFileRef.current ?? pendingAttachment.file,
-        }
-      : null;
+    const existingConversation =
+      tutoringStyle === "conversation"
+        ? cards.find((card) => card.id === conversationId) ?? null
+        : null;
+    const cardId = existingConversation?.id ?? createCardId();
+    const attachmentsForCard: CardAttachment[] = pendingFiles.map((item) => ({
+      file: item.file,
+      name: item.name,
+      mimeType: item.mimeType,
+      size: item.size,
+      previewUrl: item.previewUrl,
+    }));
+    const attachmentForCard = attachmentsForCard[0] ?? null;
 
     const firstTurn: LearningTurn = {
       id: turnId,
@@ -618,25 +834,50 @@ export default function Home() {
       error: null,
     };
 
-    const newCard: LearningCard = {
-      id: cardId,
-      subject: selectedSubject,
-      grade,
-      explanationStyle,
-      turns: [firstTurn],
-      attachment: attachmentForCard,
-    };
+    const newCard: LearningCard = existingConversation
+      ? {
+          ...existingConversation,
+          turns: [...existingConversation.turns, firstTurn],
+          attachment: attachmentForCard ?? existingConversation.attachment,
+          attachments:
+            attachmentsForCard.length > 0
+              ? attachmentsForCard
+              : existingConversation.attachments,
+          attachmentTurnId:
+            attachmentsForCard.length > 0
+              ? turnId
+              : existingConversation.attachmentTurnId,
+        }
+      : {
+          id: cardId,
+          subject: selectedSubject,
+          customCategoryId:
+            orgFilter.kind === "custom" ? orgFilter.categoryId : null,
+          grade,
+          explanationStyle,
+          turns: [firstTurn],
+          attachment: attachmentForCard,
+          attachments: attachmentsForCard,
+          attachmentTurnId: attachmentsForCard.length > 0 ? turnId : undefined,
+        };
 
     // Transfer preview URL ownership to the card; do not revoke here.
     pendingPreviewUrlRef.current = null;
     pendingFileRef.current = null;
     setPendingAttachment(null);
+    setPendingFiles([]);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
 
-    setCards((prev) => [...prev, newCard]);
+    setCards((prev) =>
+      existingConversation
+        ? prev.map((card) => (card.id === cardId ? newCard : card))
+        : [...prev, newCard],
+    );
     setOpenQuestionId(cardId);
+    setConversationId(cardId);
+    stickToBottomRef.current = true;
     setInput("");
     setAttachError(null);
     setIsSubmitting(true);
@@ -757,8 +998,8 @@ export default function Home() {
           defaultSubject={selectedSubject}
           defaultGrade={grade}
           defaultExplanationStyle={explanationStyle}
-          subjectFilter={activeSubjectFilter}
-          onSubjectFilterChange={handleSubjectNavChange}
+          orgFilter={orgFilter}
+          onOrgFilterChange={handleOrgFilterChange}
           learningCards={studyLearningCards}
           draft={studyDraft}
           onDraftConsumed={() => setStudyDraft(null)}
@@ -767,9 +1008,256 @@ export default function Home() {
         />
       ) : activeArea === "coach" ? (
         <PersonalCoach />
+      ) : activeArea === "games" ? (
+        <StudyGames orgFilter={orgFilter} onOrgFilterChange={handleOrgFilterChange} />
+      ) : activeArea === "pets" ? (
+        <LighthousePets />
       ) : (
+        tutoringStyle === "conversation" ? (
+        <div className={styles.orgLayout}>
+          <OrganizationRail
+            filter={orgFilter}
+            onFilterChange={handleOrgFilterChange}
+            onSubjectSelect={setSelectedSubject}
+            disabled={isSubmitting}
+            compact
+          />
+        <div className={styles.chatPage}>
+          <div className={styles.chatToolbar}>
+            <div>
+              <h1 className={styles.chatTitle}>Conversation</h1>
+              <p className={styles.chatLead}>Ask, then continue the discussion here.</p>
+            </div>
+            <button
+              type="button"
+              className={styles.prefsButton}
+              onClick={() => setConversationId(null)}
+            >
+              New conversation
+            </button>
+          </div>
+          <div className={styles.settingsRow} role="group" aria-label="Learning settings">
+            <label className={styles.settingField} htmlFor="grade-select-chat">
+              <span className={styles.settingLabel}>Grade</span>
+              <select
+                id="grade-select-chat"
+                className={styles.settingSelect}
+                value={grade}
+                onChange={(e) => setGrade(e.target.value as Grade)}
+              >
+                {GRADES.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={styles.settingField} htmlFor="explanation-select-chat">
+              <span className={styles.settingLabel}>Explanation</span>
+              <select
+                id="explanation-select-chat"
+                className={styles.settingSelect}
+                value={explanationStyle}
+                onChange={(e) => setExplanationStyle(e.target.value as ExplanationStyle)}
+              >
+                {EXPLANATION_STYLES.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div
+            className={styles.chatHistory}
+            ref={chatHistoryRef}
+            onScroll={(event) => {
+              const pane = event.currentTarget;
+              stickToBottomRef.current =
+                pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80;
+            }}
+          >
+            {!conversationCard ? (
+              <p className={styles.chatEmpty}>Start with a question. Replies will appear here.</p>
+            ) : (
+              conversationCard.turns.map((turn) => (
+                <div key={turn.id} className={styles.chatTurn}>
+                  <div className={styles.studentMessage}>
+                    <p>{turn.question}</p>
+                  </div>
+                  <div className={styles.tutorMessage}>
+                    {turn.status === "loading" && !turn.answer ? (
+                      <p>Thinking…</p>
+                    ) : null}
+                    {turn.answer ? <Markdown content={turn.answer} /> : null}
+                    {turn.status === "error" && turn.error ? (
+                      <p role="alert">{turn.error}</p>
+                    ) : null}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <form className={styles.chatComposer} onSubmit={handleSubmit}>
+            <input
+              ref={fileInputRef}
+              id="file-upload"
+              type="file"
+              multiple
+              className={styles.fileInputHidden}
+              accept={ACCEPT_UPLOAD_TYPES}
+              tabIndex={-1}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                if (event.target.files) addTutorFiles(event.target.files);
+                event.target.value = "";
+              }}
+            />
+            {pendingFiles.length > 0 ? (
+              <ul className={styles.fileList} aria-label="Attached files">
+                {pendingFiles.map((item) => (
+                  <li key={item.id} className={styles.fileItem}>
+                    <span className={styles.fileName}>{item.name}</span>
+                    <span className={styles.fileMeta}>{formatUploadSize(item.size)}</span>
+                    <button
+                      type="button"
+                      className={styles.fileRemove}
+                      onClick={() => removeTutorFile(item.id)}
+                      aria-label={`Remove ${item.name}`}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <label htmlFor="question" className={styles.visuallyHidden}>
+              Ask a school question
+            </label>
+            <textarea
+              id="question"
+              ref={textareaRef}
+              className={styles.input}
+              rows={2}
+              placeholder="Write a message…"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+            />
+            <div className={styles.composerActions}>
+              <div className={styles.composerTools}>
+                <button
+                  type="button"
+                  className={styles.attachButton}
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={pendingFiles.length >= MAX_UPLOAD_FILES}
+                  aria-label="Attach files"
+                >
+                  <PaperclipIcon className={styles.attachIcon} />
+                  Attach
+                </button>
+                <div className={styles.prefsWrap} ref={prefsRef}>
+                  <button
+                    type="button"
+                    className={styles.prefsButton}
+                    aria-expanded={prefsOpen}
+                    aria-haspopup="dialog"
+                    onClick={() => setPrefsOpen((open) => !open)}
+                  >
+                    {responseLength === "quick"
+                      ? "Quick"
+                      : responseLength === "detailed"
+                        ? "Detailed"
+                        : "Balanced"}
+                    {" · "}
+                    Conversation
+                  </button>
+                  {prefsOpen ? (
+                    <div className={styles.prefsMenu} role="dialog" aria-label="Tutor preferences">
+                      <p className={styles.prefsLabel}>Response length</p>
+                      <div className={styles.prefsChoices} role="group">
+                        {(["quick", "balanced", "detailed"] as const).map((value) => (
+                          <button
+                            key={value}
+                            type="button"
+                            className={`${styles.prefsChoice} ${
+                              responseLength === value ? styles.prefsChoiceOn : ""
+                            }`}
+                            aria-pressed={responseLength === value}
+                            onClick={() => {
+                              setResponseLength(value);
+                              void savePreferences({ responseLength: value });
+                            }}
+                          >
+                            {value === "quick" ? "Quick" : value === "detailed" ? "Detailed" : "Balanced"}
+                          </button>
+                        ))}
+                      </div>
+                      <p className={styles.prefsLabel}>Tutoring style</p>
+                      <div className={styles.prefsChoices} role="group">
+                        <button
+                          type="button"
+                          className={`${styles.prefsChoice} ${styles.prefsChoiceOn}`}
+                          aria-pressed="true"
+                          onClick={() => {
+                            setTutoringStyle("conversation");
+                            void savePreferences({ tutoringStyle: "conversation" });
+                          }}
+                        >
+                          Conversation
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.prefsChoice}
+                          aria-pressed="false"
+                          onClick={() => {
+                            setTutoringStyle("explanation");
+                            void savePreferences({ tutoringStyle: "explanation" });
+                          }}
+                        >
+                          Explanation
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+                {isSubmitting ? (
+                  <button
+                    type="button"
+                    className={styles.attachButton}
+                    onClick={() => abortRef.current?.abort()}
+                  >
+                    Stop
+                  </button>
+                ) : null}
+              </div>
+              <button
+                type="submit"
+                className={styles.sendButton}
+                disabled={isSubmitting || (!input.trim() && pendingFiles.length === 0)}
+                aria-label="Send question"
+              >
+                Send
+              </button>
+            </div>
+            {attachError ? (
+              <p className={styles.attachError} role="alert">
+                {attachError}
+              </p>
+            ) : null}
+          </form>
+        </div>
+        </div>
+        ) : (
+        <div className={styles.orgLayout}>
+          <OrganizationRail
+            filter={orgFilter}
+            onFilterChange={handleOrgFilterChange}
+            onSubjectSelect={setSelectedSubject}
+            disabled={isSubmitting}
+          />
         <div className={styles.tutorPage}>
-          <WelcomeHero
+          <PersonalizedDashboard
             onContinueTutor={() => {
               const composer = document.getElementById("question");
               if (composer instanceof HTMLElement) {
@@ -782,6 +1270,9 @@ export default function Home() {
               setStudyOpenRequest({ setId, target: "overview" });
               setActiveArea("study");
             }}
+            onOpenCoach={() => setActiveArea("coach")}
+            onOpenGames={() => setActiveArea("games")}
+            onOpenPets={() => setActiveArea("pets")}
           />
 
           <section
@@ -798,12 +1289,6 @@ export default function Home() {
               </p>
             )}
           </section>
-
-          <SubjectNav
-            value={activeSubjectFilter}
-            onChange={handleSubjectNavChange}
-            disabled={isSubmitting}
-          />
 
           <div
             className={styles.settingsRow}
@@ -855,18 +1340,23 @@ export default function Home() {
               </span>
             </p>
 
-            <label htmlFor="question" className={styles.visuallyHidden}>
-              Ask a school question
-            </label>
             <input
               ref={fileInputRef}
               id="file-upload"
               type="file"
+              multiple
               className={styles.fileInputHidden}
-              accept={ACCEPT_FILE_TYPES}
-              onChange={handleFileInputChange}
+              accept={ACCEPT_UPLOAD_TYPES}
               tabIndex={-1}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                if (event.target.files) addTutorFiles(event.target.files);
+                event.target.value = "";
+              }}
             />
+
+            <label htmlFor="question" className={styles.visuallyHidden}>
+              Ask a school question
+            </label>
             <div
               className={`${styles.composerBox} ${
                 isDragging ? styles.composerBoxDragging : ""
@@ -878,47 +1368,8 @@ export default function Home() {
             >
               {isDragging && (
                 <p className={styles.dropHint} aria-live="polite">
-                  Drop your file here
+                  Drop files here
                 </p>
-              )}
-              {pendingAttachment && (
-                <div className={styles.attachmentPreview}>
-                  {pendingAttachment.previewUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={pendingAttachment.previewUrl}
-                      alt=""
-                      className={styles.attachmentThumb}
-                    />
-                  ) : (
-                    <span
-                      className={styles.attachmentDocIcon}
-                      aria-hidden="true"
-                    >
-                      <DocumentIcon />
-                    </span>
-                  )}
-                  <div className={styles.attachmentMeta}>
-                    <span className={styles.attachmentName}>
-                      {pendingAttachment.name}
-                    </span>
-                    <span className={styles.attachmentSize}>
-                      {formatFileSize(pendingAttachment.size)}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.attachmentRemove}
-                    onClick={() => {
-                      clearPendingAttachment();
-                      setAttachError(null);
-                      focusQuestionInput();
-                    }}
-                    aria-label="Remove attachment"
-                  >
-                    ×
-                  </button>
-                </div>
               )}
               <textarea
                 id="question"
@@ -926,8 +1377,8 @@ export default function Home() {
                 className={styles.input}
                 rows={2}
                 placeholder={
-                  pendingAttachment
-                    ? "Ask a question about this file…"
+                  pendingFiles.length > 0
+                    ? "Ask a question about these files…"
                     : "Ask anything about school…"
                 }
                 value={input}
@@ -936,23 +1387,183 @@ export default function Home() {
                 onPaste={handlePaste}
                 aria-describedby="disclaimer"
               />
+              {pendingFiles.length > 0 ? (
+                <ul className={styles.fileList} aria-label="Attached files">
+                  {pendingFiles.map((item) => (
+                    <li key={item.id} className={styles.fileItem}>
+                      {item.previewUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={item.previewUrl}
+                          alt=""
+                          className={styles.fileThumb}
+                        />
+                      ) : null}
+                      <span className={styles.fileName}>{item.name}</span>
+                      <span className={styles.fileMeta}>
+                        {formatUploadSize(item.size)}
+                        {isSubmitting ? " · Processing…" : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.fileRemove}
+                        onClick={() => removeTutorFile(item.id)}
+                        aria-label={`Remove ${item.name}`}
+                        disabled={isSubmitting}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {pendingFiles.length > 0 ? (
+                <p className={styles.fileCapacity}>
+                  {pendingFiles.length} of {MAX_UPLOAD_FILES} files ·{" "}
+                  {MAX_UPLOAD_FILES - pendingFiles.length} remaining
+                </p>
+              ) : null}
               <div className={styles.composerActions}>
-                <button
-                  type="button"
-                  className={styles.attachButton}
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={isSubmitting}
-                  aria-label="Attach a PDF or image"
-                  title="Attach a PDF or image"
-                >
-                  <PaperclipIcon className={styles.attachIcon} />
-                  Attach
-                </button>
+                <div className={styles.composerTools}>
+                  <button
+                    type="button"
+                    className={styles.attachButton}
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={
+                      isSubmitting || pendingFiles.length >= MAX_UPLOAD_FILES
+                    }
+                    aria-label="Attach files"
+                    title="Attach PDF, images, or text files"
+                  >
+                    <PaperclipIcon className={styles.attachIcon} />
+                    Attach
+                  </button>
+                  <div className={styles.prefsWrap} ref={prefsRef}>
+                    <button
+                      type="button"
+                      className={styles.prefsButton}
+                      aria-expanded={prefsOpen}
+                      aria-haspopup="dialog"
+                      onClick={() => setPrefsOpen((open) => !open)}
+                      title="Response length and tutoring style"
+                    >
+                      {responseLength === "quick"
+                        ? "Quick"
+                        : responseLength === "detailed"
+                          ? "Detailed"
+                          : "Balanced"}
+                      {" · "}
+                      {String(tutoringStyle) === "conversation"
+                        ? "Conversation"
+                        : "Explanation"}
+                    </button>
+                    {prefsOpen ? (
+                      <div
+                        className={styles.prefsMenu}
+                        role="dialog"
+                        aria-label="Tutor preferences"
+                      >
+                        <p className={styles.prefsLabel}>Response length</p>
+                        <div className={styles.prefsChoices} role="group">
+                          {(
+                            [
+                              ["quick", "Quick", "A short, direct answer"],
+                              [
+                                "balanced",
+                                "Balanced",
+                                "Clear, with enough detail",
+                              ],
+                              [
+                                "detailed",
+                                "Detailed",
+                                "A fuller step-by-step explanation",
+                              ],
+                            ] as const
+                          ).map(([value, label, hint]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              className={`${styles.prefsChoice} ${
+                                responseLength === value
+                                  ? styles.prefsChoiceOn
+                                  : ""
+                              }`}
+                              aria-pressed={responseLength === value}
+                              title={hint}
+                              onClick={() => {
+                                setResponseLength(value);
+                                void savePreferences({ responseLength: value });
+                              }}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <p className={styles.prefsHint}>
+                          {responseLength === "quick"
+                            ? "A short, direct answer."
+                            : responseLength === "detailed"
+                              ? "A fuller step-by-step explanation."
+                              : "Clear, with enough detail."}
+                        </p>
+                        <p className={styles.prefsLabel}>Tutoring style</p>
+                        <div className={styles.prefsChoices} role="group">
+                          {(
+                            [
+                              [
+                                "conversation",
+                                "Conversation",
+                                "Teach through a short back-and-forth",
+                              ],
+                              [
+                                "explanation",
+                                "Explanation",
+                                "Answer directly and clearly",
+                              ],
+                            ] as const
+                          ).map(([value, label, hint]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              className={`${styles.prefsChoice} ${
+                                tutoringStyle === value
+                                  ? styles.prefsChoiceOn
+                                  : ""
+                              }`}
+                              aria-pressed={tutoringStyle === value}
+                              title={hint}
+                              onClick={() => {
+                                setTutoringStyle(value);
+                                void savePreferences({ tutoringStyle: value });
+                              }}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <p className={styles.prefsHint}>
+                          {String(tutoringStyle) === "conversation"
+                            ? "Teach through a short back-and-forth."
+                            : "Answer directly and clearly."}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                  {isSubmitting ? (
+                    <button
+                      type="button"
+                      className={styles.attachButton}
+                      onClick={() => abortRef.current?.abort()}
+                    >
+                      Stop
+                    </button>
+                  ) : null}
+                </div>
                 <button
                   type="submit"
                   className={styles.sendButton}
                   disabled={
-                    isSubmitting || (!input.trim() && !pendingAttachment)
+                    isSubmitting || (!input.trim() && pendingFiles.length === 0)
                   }
                   aria-label="Send question"
                 >
@@ -1095,30 +1706,39 @@ export default function Home() {
                                     />
                                   )}
 
-                                  {turnIndex === 0 && card.attachment && (
-                                    <div className={styles.cardAttachment}>
-                                      {card.attachment.previewUrl ? (
-                                        // eslint-disable-next-line @next/next/no-img-element
-                                        <img
-                                          src={card.attachment.previewUrl}
-                                          alt=""
-                                          className={styles.attachmentThumb}
-                                        />
-                                      ) : (
-                                        <span
-                                          className={styles.attachmentDocIcon}
-                                          aria-hidden="true"
-                                        >
-                                          <DocumentIcon />
-                                        </span>
-                                      )}
-                                      <div className={styles.attachmentMeta}>
-                                        <span className={styles.attachmentName}>
-                                          {card.attachment.name}
-                                        </span>
+                                  {turnIndex === 0 &&
+                                    (card.attachments?.length
+                                      ? card.attachments
+                                      : card.attachment
+                                        ? [card.attachment]
+                                        : []
+                                    ).map((item) => (
+                                      <div
+                                        key={item.name + item.size}
+                                        className={styles.cardAttachment}
+                                      >
+                                        {item.previewUrl ? (
+                                          // eslint-disable-next-line @next/next/no-img-element
+                                          <img
+                                            src={item.previewUrl}
+                                            alt=""
+                                            className={styles.attachmentThumb}
+                                          />
+                                        ) : (
+                                          <span
+                                            className={styles.attachmentDocIcon}
+                                            aria-hidden="true"
+                                          >
+                                            <DocumentIcon />
+                                          </span>
+                                        )}
+                                        <div className={styles.attachmentMeta}>
+                                          <span className={styles.attachmentName}>
+                                            {item.name}
+                                          </span>
+                                        </div>
                                       </div>
-                                    </div>
-                                  )}
+                                    ))}
 
                                   {turnIndex > 0 && (
                                     <p className={styles.turnQuestion}>
@@ -1132,9 +1752,11 @@ export default function Home() {
                                       role="status"
                                     >
                                       <span>
-                                        {card.attachment
-                                          ? "Reading your file…"
-                                          : "Thinking…"}
+                                        {turn.answer
+                                          ? turn.answer
+                                          : card.attachments?.length || card.attachment
+                                            ? "Reading your files…"
+                                            : "Thinking…"}
                                       </span>
                                     </div>
                                   )}
@@ -1205,6 +1827,8 @@ export default function Home() {
             </section>
           )}
         </div>
+        </div>
+        )
       )}
     </AppHeader>
     </>

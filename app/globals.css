@@ -1,36 +1,36 @@
 :root {
-  /* Core surfaces */
-  --color-bg: #f5f8fc;
-  --color-bg-soft: #eef5ff;
+  /* Core surfaces — calm Linear-like canvas with Lighthouse navy identity */
+  --color-bg: #f7f8fa;
+  --color-bg-soft: #eef2f7;
   --color-surface: #ffffff;
-  --color-surface-subtle: #f8fbff;
-  --color-surface-soft: #f8fbff;
-  --color-surface-hover: #edf4ff;
-  --color-pale: #f5f8fc;
-  --color-sky: #eef5ff;
+  --color-surface-subtle: #f9fafb;
+  --color-surface-soft: #f9fafb;
+  --color-surface-hover: #f1f4f8;
+  --color-pale: #f7f8fa;
+  --color-sky: #eef2f7;
 
   /* Text */
-  --color-heading: #102a43;
-  --color-navy: #102a43;
-  --color-navy-soft: #243b53;
-  --color-text: #3f5368;
-  --color-slate: #3f5368;
-  --color-muted: #718096;
+  --color-heading: #0f172a;
+  --color-navy: #0f172a;
+  --color-navy-soft: #1e293b;
+  --color-text: #475569;
+  --color-slate: #475569;
+  --color-muted: #64748b;
 
   /* Primary actions */
   --color-primary: #2563eb;
   --color-primary-hover: #1d4ed8;
   --color-primary-pressed: #1e40af;
   --color-primary-active: #1e40af;
-  --color-primary-soft: #eaf2ff;
+  --color-primary-soft: #eff4ff;
   --color-accent: #2563eb;
   --color-accent-hover: #1d4ed8;
-  --color-accent-soft: #eaf2ff;
-  --color-glow: rgba(37, 99, 235, 0.12);
+  --color-accent-soft: #eff4ff;
+  --color-glow: rgba(37, 99, 235, 0.1);
 
   /* Borders */
-  --color-border: #dbe6f1;
-  --color-border-strong: #c8d8e8;
+  --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
 
   /* Status */
   --color-success: #16856b;
@@ -59,17 +59,17 @@
   --shadow-soft: var(--shadow-sm);
   --shadow-card: var(--shadow-xs);
 
-  /* Radii */
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 18px;
-  --radius-xl: 24px;
-  --radius-control: 12px;
+  /* Radii — tighter, product-app feel */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-control: 8px;
 
   /* Motion */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --duration-fast: 150ms;
-  --duration: 180ms;
+  --duration-fast: 120ms;
+  --duration: 160ms;
   --duration-slow: 220ms;
 
   /* Spacing scale */
@@ -82,9 +82,51 @@
   --space-7: 48px;
   --space-8: 64px;
 
-  --max-width: 720px;
-  --max-width-app: 880px;
-  --focus-ring: 0 0 0 4px rgba(37, 99, 235, 0.12);
+  --max-width: 760px;
+  --max-width-app: 1120px;
+  --focus-ring: 0 0 0 3px rgba(37, 99, 235, 0.16);
+}
+
+html[data-theme="dark"] {
+  --color-bg: #0f1724;
+  --color-bg-soft: #162033;
+  --color-surface: #1a2436;
+  --color-surface-subtle: #1d2940;
+  --color-surface-soft: #1d2940;
+  --color-surface-hover: #24344f;
+  --color-pale: #0f1724;
+  --color-sky: #162033;
+  --color-heading: #f4f7fb;
+  --color-navy: #f4f7fb;
+  --color-navy-soft: #d5deea;
+  --color-text: #d5deea;
+  --color-slate: #d5deea;
+  --color-muted: #9aabc0;
+  --color-border: #31425c;
+  --color-border-strong: #415574;
+  --color-primary-soft: #1c3358;
+  --color-accent-soft: #1c3358;
+}
+
+html[data-accent="teal"] {
+  --color-primary: #0f766e;
+  --color-primary-hover: #0d9488;
+  --color-accent: #0f766e;
+}
+html[data-accent="violet"] {
+  --color-primary: #6d28d9;
+  --color-primary-hover: #5b21b6;
+  --color-accent: #6d28d9;
+}
+html[data-accent="amber"] {
+  --color-primary: #b45309;
+  --color-primary-hover: #92400e;
+  --color-accent: #b45309;
+}
+html[data-accent="rose"] {
+  --color-primary: #be123c;
+  --color-primary-hover: #9f1239;
+  --color-accent: #be123c;
 }
 
 * {
@@ -99,13 +141,11 @@ html {
 
 body {
   font-family: var(--font-body), "Segoe UI", sans-serif;
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: 15px;
+  line-height: 1.55;
+  letter-spacing: -0.011em;
   color: var(--color-text);
-  background:
-    radial-gradient(1100px 460px at 10% -8%, rgba(37, 99, 235, 0.055), transparent 55%),
-    radial-gradient(860px 400px at 94% 0%, rgba(20, 138, 145, 0.04), transparent 52%),
-    var(--color-bg);
+  background: var(--color-bg);
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
 }
@@ -115,7 +155,8 @@ h2,
 h3,
 h4 {
   color: var(--color-heading);
-  line-height: 1.25;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
   font-weight: 650;
 }
 

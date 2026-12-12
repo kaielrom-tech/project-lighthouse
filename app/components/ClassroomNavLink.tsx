@@ -6,13 +6,21 @@ import { usePathname } from "next/navigation";
 import type { UserProfile } from "@/lib/profile/types";
 import styles from "./AppHeader.module.css";
 
+type ClassroomNavLinkProps = {
+  collapsed?: boolean;
+  onNavigate?: () => void;
+};
+
 /**
  * Classrooms nav link.
  * Always renders the same <Link> structure so SSR and client hydrate match.
  * Active state comes from usePathname — never from window/sessionStorage on first paint.
  * Role label is refined after mount without unmounting the link.
  */
-export default function ClassroomNavLink() {
+export default function ClassroomNavLink({
+  collapsed = false,
+  onNavigate,
+}: ClassroomNavLinkProps) {
   const pathname = usePathname();
   const isActive =
     pathname === "/classrooms" || pathname.startsWith("/classrooms/");
@@ -54,8 +62,9 @@ export default function ClassroomNavLink() {
       href="/classrooms"
       className={`${styles.navLink} ${isActive ? styles.navLinkActive : ""}`}
       aria-current={isActive ? "page" : undefined}
+      onClick={onNavigate}
     >
-      {label}
+      {collapsed ? "Rooms" : label}
     </Link>
   );
 }

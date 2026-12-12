@@ -18,7 +18,7 @@ import StudySetOverview from "./StudySetOverview";
 import type { OverviewToolId } from "./StudySetOverview";
 import StudyToolsHome from "./StudyToolsHome";
 import VocabularyView from "./VocabularyView";
-import { loadStudySets, saveStudySets } from "./storage";
+import { clearStudySetCategory, loadStudySets, saveStudySets } from "./storage";
 import type {
   ExplanationStyle,
   Grade,
@@ -27,6 +27,7 @@ import type {
   StudySet,
   Subject,
 } from "./types";
+import type { OrganizationFilter } from "@/lib/categories/types";
 import styles from "./study.module.css";
 
 export type StudyOpenRequest = {
@@ -46,8 +47,8 @@ type StudyToolsProps = {
   defaultSubject: Subject;
   defaultGrade: Grade;
   defaultExplanationStyle: ExplanationStyle;
-  subjectFilter: "all" | Subject;
-  onSubjectFilterChange: (filter: "all" | Subject) => void;
+  orgFilter: OrganizationFilter;
+  onOrgFilterChange: (filter: OrganizationFilter) => void;
   learningCards: LearningCardOption[];
   draft: StudyDraft;
   onDraftConsumed: () => void;
@@ -71,8 +72,8 @@ export default function StudyTools({
   defaultSubject,
   defaultGrade,
   defaultExplanationStyle,
-  subjectFilter,
-  onSubjectFilterChange,
+  orgFilter,
+  onOrgFilterChange,
   learningCards,
   draft,
   onDraftConsumed,
@@ -97,6 +98,17 @@ export default function StudyTools({
     if (!storageReady) return;
     saveStudySets(studySets);
   }, [studySets, storageReady]);
+
+  useEffect(() => {
+    function onCategoryDeleted(event: Event) {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (!id) return;
+      setStudySets(clearStudySetCategory(id));
+    }
+    window.addEventListener("lighthouse-category-deleted", onCategoryDeleted);
+    return () =>
+      window.removeEventListener("lighthouse-category-deleted", onCategoryDeleted);
+  }, []);
 
   useEffect(() => {
     if (!draft) return;
@@ -171,6 +183,20 @@ export default function StudyTools({
     );
   }
 
+  function assignStudySetCategory(id: string, categoryId: string | null) {
+    setStudySets((prev) =>
+      prev.map((set) =>
+        set.id === id
+          ? {
+              ...set,
+              customCategoryId: categoryId,
+              updatedAt: new Date().toISOString(),
+            }
+          : set,
+      ),
+    );
+  }
+
   function openOverviewTool(studySet: StudySet, tool: OverviewToolId) {
     setSuccessMessage(null);
     if (tool === "learn") {
@@ -205,13 +231,18 @@ export default function StudyTools({
   }
 
   const builderDefaultSubject =
-    subjectFilter === "all" ? defaultSubject : subjectFilter;
+    orgFilter.kind === "subject"
+      ? (orgFilter.subject as Subject)
+      : defaultSubject;
+  const builderCategoryId =
+    orgFilter.kind === "custom" ? orgFilter.categoryId : null;
 
   if (view.name === "create") {
     return (
       <div className={styles.studyShell}>
         <StudySetBuilder
           defaultSubject={builderDefaultSubject}
+          defaultCustomCategoryId={builderCategoryId}
           defaultGrade={defaultGrade}
           defaultExplanationStyle={defaultExplanationStyle}
           learningCards={learningCards}
@@ -232,7 +263,7 @@ export default function StudyTools({
                 : null
             );
             setSuccessMessage("Your study set is ready.");
-            onSubjectFilterChange(set.subject);
+            onOrgFilterChange({ kind: "subject", subject: set.subject });
             setView({ name: "overview", setId: set.id });
           }}
         />
@@ -410,8 +441,8 @@ export default function StudyTools({
     <div className={styles.studyShell}>
       <StudyToolsHome
         studySets={studySets}
-        subjectFilter={subjectFilter}
-        onSubjectFilterChange={onSubjectFilterChange}
+        orgFilter={orgFilter}
+        onOrgFilterChange={onOrgFilterChange}
         onCreate={() => {
           setCreateDraft(null);
           setSuccessMessage(null);
@@ -423,6 +454,7 @@ export default function StudyTools({
         }}
         onRename={renameStudySet}
         onDelete={deleteStudySet}
+        onAssignCategory={assignStudySetCategory}
       />
     </div>
   );

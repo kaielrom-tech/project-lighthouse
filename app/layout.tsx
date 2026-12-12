@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
+import PreferencesBoot from "./components/PreferencesBoot";
 import { Fraunces, Source_Sans_3 } from "next/font/google";
 import "./globals.css";
 
@@ -29,7 +30,10 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`${fraunces.variable} ${sourceSans.variable}`}>
-        <ClerkProvider>{children}</ClerkProvider>
+        <ClerkProvider>
+          <PreferencesBoot />
+          {children}
+        </ClerkProvider>
       </body>
     </html>
   );

@@ -281,6 +281,9 @@ export default function QuizMode({
     setCompletedAttempt(attempt);
     onUpdate(appendQuizAttempt(studySet, attempt));
     setPhase("results");
+    void import("@/lib/pets/client").then(({ awardPetXp }) => {
+      void awardPetXp(sessionMode === "missed" ? "review" : "quiz", 10);
+    });
   }
 
   function handleNextOrFinish() {

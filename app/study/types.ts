@@ -146,6 +146,8 @@ export type StudySet = {
   id: string;
   title: string;
   subject: Subject;
+  /** Optional user category. Cleared when the category is deleted; content remains. */
+  customCategoryId?: string | null;
   grade: Grade;
   explanationStyle: ExplanationStyle;
   sourceType: SourceType;

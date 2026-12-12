@@ -57,14 +57,14 @@ export default function TasksPanel({ localDate, onChanged }: TasksPanelProps) {
         error?: string;
       };
       if (!response.ok) {
-        setError(payload.error ?? "Unable to load tasks.");
+        setError(payload.error ?? "Unable to load tasks. Please retry.");
         setLoading(false);
         return;
       }
       setTasks(payload.tasks ?? []);
       setLoading(false);
     } catch {
-      setError("Unable to load tasks.");
+      setError("Unable to load tasks. Check your connection and retry.");
       setLoading(false);
     }
   }, [localDate, view]);
@@ -193,7 +193,18 @@ export default function TasksPanel({ localDate, onChanged }: TasksPanelProps) {
         ))}
       </div>
 
-      {error ? <p className={styles.errorBanner}>{error}</p> : null}
+      {error ? (
+        <div className={styles.errorBanner} role="alert">
+          <p>{error}</p>
+          <button
+            type="button"
+            className={styles.primaryButton}
+            onClick={() => void load()}
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
 
       {showForm ? (
         <form className={styles.formGrid} onSubmit={saveTask}>

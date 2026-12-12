@@ -260,6 +260,27 @@
   white-space: nowrap;
 }
 
+.typeList {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.typeChoice {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.typeChoiceOn {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+}
+
+.typeActions {
+  margin-top: var(--space-5);
+}
+
 .tabActive {
   color: var(--color-primary);
   border-bottom-color: var(--color-primary);

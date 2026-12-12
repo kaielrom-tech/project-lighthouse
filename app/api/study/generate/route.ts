@@ -29,6 +29,7 @@ import type {
   StudyTerm,
   Subject,
 } from "../../../study/types";
+import { validateUploadFiles, type UploadedAttachment } from "@/lib/uploads/validate";
 
 const VALID_GRADES = [
   "1",
@@ -649,26 +650,11 @@ function buildSchema(include: IncludeFlags) {
   };
 }
 
-const MAX_FILE_BYTES = 8 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set([
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-]);
-
 type AttachmentPayload = {
   buffer: Buffer;
   mimeType: string;
   filename: string;
 };
-
-function sanitizeFilename(value: unknown, fallback: string): string {
-  if (typeof value !== "string") return fallback;
-  const cleaned = value.replace(/[^\w.\- ()[\]]+/g, "_").trim();
-  if (!cleaned) return fallback;
-  return cleaned.slice(0, 180);
-}
 
 function parseInclude(value: unknown): IncludeFlags {
   let includeRaw: Record<string, unknown> = {};
@@ -943,6 +929,7 @@ async function parseStudyRequest(request: NextRequest): Promise<
       quizTypes: QuizTypeFlags;
       existingContent: ExistingContent;
       attachment: AttachmentPayload | null;
+      attachments: UploadedAttachment[];
       generationId: string | null;
       batchNumber: number | null;
     }
@@ -962,70 +949,33 @@ async function parseStudyRequest(request: NextRequest): Promise<
     const quizTypes = parseQuizTypes(form.get("quizTypes"));
     const existingContent = parseExistingContent(form.get("existingContent"));
 
-    const attachmentEntries = form.getAll("attachment");
-    if (attachmentEntries.length > 1) {
+    const attachmentEntries = form
+      .getAll("attachment")
+      .filter((entry): entry is File => entry instanceof File && entry.size > 0);
+
+    const validatedUploads = await validateUploadFiles(attachmentEntries);
+    if (!validatedUploads.ok) {
       return {
         ok: false,
         response: NextResponse.json(
-          { error: "Only one file can be attached." },
-          { status: 400 }
+          { error: validatedUploads.error },
+          { status: validatedUploads.status },
         ),
       };
     }
+    const attachments = validatedUploads.attachments;
+    const firstBinary = attachments.find(
+      (item) => !item.textContent,
+    );
+    const attachment: AttachmentPayload | null = firstBinary
+      ? {
+          buffer: firstBinary.buffer,
+          mimeType: firstBinary.mimeType,
+          filename: firstBinary.filename,
+        }
+      : null;
 
-    let attachment: AttachmentPayload | null = null;
-    const rawAttachment = attachmentEntries[0];
-
-    if (rawAttachment instanceof File && rawAttachment.size > 0) {
-      const mimeType =
-        (typeof form.get("attachmentMimeType") === "string" &&
-          String(form.get("attachmentMimeType"))) ||
-        rawAttachment.type ||
-        "";
-
-      if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-        return {
-          ok: false,
-          response: NextResponse.json(
-            {
-              error: "Please upload a PDF, PNG, JPG, or WEBP file.",
-            },
-            { status: 400 }
-          ),
-        };
-      }
-
-      const buffer = Buffer.from(await rawAttachment.arrayBuffer());
-      if (buffer.byteLength === 0) {
-        return {
-          ok: false,
-          response: NextResponse.json(
-            { error: "Could not read the file. Please try another file." },
-            { status: 400 }
-          ),
-        };
-      }
-      if (buffer.byteLength > MAX_FILE_BYTES) {
-        return {
-          ok: false,
-          response: NextResponse.json(
-            { error: "Files must be 8 MB or smaller." },
-            { status: 413 }
-          ),
-        };
-      }
-
-      attachment = {
-        buffer,
-        mimeType,
-        filename: sanitizeFilename(
-          form.get("attachmentFilename") || rawAttachment.name,
-          mimeType === "application/pdf" ? "document.pdf" : "image"
-        ),
-      };
-    }
-
-    if (!sourceText && !attachment) {
+    if (!sourceText && attachments.length === 0) {
       return {
         ok: false,
         response: NextResponse.json(
@@ -1035,11 +985,19 @@ async function parseStudyRequest(request: NextRequest): Promise<
       };
     }
 
+    const textFromFiles = attachments
+      .filter((item) => item.textContent)
+      .map(
+        (item, index) =>
+          `Source ${index + 1} (${item.filename}):\n${item.textContent}`,
+      )
+      .join("\n\n");
+
     return {
       ok: true,
-      sourceType: attachment ? "file" : sourceType,
+      sourceType: attachments.length > 0 ? "file" : sourceType,
       sourceText:
-        sourceText ||
+        [sourceText, textFromFiles].filter(Boolean).join("\n\n") ||
         "Create study materials based on the uploaded school document.",
       grade: normalizeGrade(form.get("grade")),
       explanationStyle: normalizeStyle(form.get("explanationStyle")),
@@ -1049,6 +1007,7 @@ async function parseStudyRequest(request: NextRequest): Promise<
       quizTypes,
       existingContent,
       attachment,
+      attachments,
       ...parseGenerationMeta(request, form.get("generationMeta")),
     };
   }
@@ -1112,6 +1071,7 @@ async function parseStudyRequest(request: NextRequest): Promise<
     quizTypes: parseQuizTypes(record.quizTypes),
     existingContent: parseExistingContent(record.existingContent),
     attachment: null,
+    attachments: [],
     ...parseGenerationMeta(request, record.generationMeta),
   };
 }
@@ -1143,6 +1103,7 @@ export async function POST(request: NextRequest) {
       quizTypes,
       existingContent,
       attachment,
+      attachments,
       generationId,
       batchNumber,
     } = parsedRequest;
@@ -1310,24 +1271,37 @@ Create a clear study-set title and the requested study materials for Grade ${gra
       },
     });
 
-    if (attachment) {
-      const dataUri = `data:${attachment.mimeType};base64,${attachment.buffer.toString("base64")}`;
+    const binaryAttachments = (attachments ?? []).filter((item) => !item.textContent);
+    if (binaryAttachments.length > 0 || attachment) {
       const content: OpenAI.Responses.ResponseInputContent[] = [];
+      const filesToSend =
+        binaryAttachments.length > 0
+          ? binaryAttachments
+          : attachment
+            ? [attachment]
+            : [];
 
-      if (attachment.mimeType === "application/pdf") {
+      filesToSend.forEach((item, index) => {
         content.push({
-          type: "input_file",
-          filename: attachment.filename,
-          file_data: dataUri,
-          detail: "high",
-        } as OpenAI.Responses.ResponseInputFile);
-      } else {
-        content.push({
-          type: "input_image",
-          detail: "high",
-          image_url: dataUri,
+          type: "input_text",
+          text: `Source ${index + 1}: ${item.filename}`,
         });
-      }
+        const dataUri = `data:${item.mimeType};base64,${item.buffer.toString("base64")}`;
+        if (item.mimeType === "application/pdf") {
+          content.push({
+            type: "input_file",
+            filename: item.filename,
+            file_data: dataUri,
+            detail: "high",
+          } as OpenAI.Responses.ResponseInputFile);
+        } else {
+          content.push({
+            type: "input_image",
+            detail: "high",
+            image_url: dataUri,
+          });
+        }
+      });
 
       content.push({ type: "input_text", text: userPrompt });
 

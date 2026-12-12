@@ -4,6 +4,16 @@ import {
   createOpenAIClient,
   logOpenAIApiError,
 } from "@/lib/openai/server";
+import { validateUploadFiles, type UploadedAttachment } from "@/lib/uploads/validate";
+import {
+  isResponseLength,
+  isTutoringStyle,
+  responseLengthBudget,
+  responseLengthInstructions,
+  tutoringStyleInstructions,
+  type ResponseLength,
+  type TutoringStyle,
+} from "@/lib/preferences/types";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -16,15 +26,6 @@ type AttachmentPayload = {
   filename: string;
   size: number;
 };
-
-const MAX_FILE_BYTES = 8 * 1024 * 1024;
-
-const ALLOWED_MIME_TYPES = new Set([
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-]);
 
 const VALID_GRADES = [
   "1",
@@ -176,13 +177,6 @@ function normalizeFollowUps(value: unknown): string[] {
   return cleaned;
 }
 
-function sanitizeFilename(value: unknown, fallback: string): string {
-  if (typeof value !== "string") return fallback;
-  const cleaned = value.replace(/[^\w.\- ()[\]]+/g, "_").trim();
-  if (!cleaned) return fallback;
-  return cleaned.slice(0, 180);
-}
-
 function parseMessages(value: unknown): ChatMessage[] | null {
   if (typeof value === "string") {
     try {
@@ -208,11 +202,33 @@ function parseMessages(value: unknown): ChatMessage[] | null {
   return messages;
 }
 
+function historyLimit(length: ResponseLength): number {
+  if (length === "quick") return 4;
+  if (length === "detailed") return 12;
+  return 8;
+}
+
+function buildQuickPrompt(
+  grade: Grade,
+  explanationStyle: ExplanationStyle,
+  subject: Subject,
+  tutoringStyle: TutoringStyle,
+  hasAttachment: boolean,
+): string {
+  return `You are Project Lighthouse, a clear tutor for a grade ${grade} student. Subject: ${subject}. Explanation style: ${explanationStyle}.
+Answer directly. Start with the answer. Use one short paragraph or a few concise points. Do not write an introduction, section headings, or a closing question. Add more detail only when accuracy requires it.
+${tutoringStyle === "conversation" ? "Keep the reply short and conversational." : "Keep the reply short and instructional."}
+${hasAttachment ? "Base the answer on the attached material. Do not invent details that are not visible." : ""}
+Return JSON with "reply" as the short Markdown answer and "followUps" as an empty array.`;
+}
+
 function buildSystemPrompt(
   grade: Grade,
   explanationStyle: ExplanationStyle,
   subject: Subject,
-  hasAttachment: boolean
+  hasAttachment: boolean,
+  responseLength: ResponseLength = "balanced",
+  tutoringStyle: TutoringStyle = "explanation",
 ): string {
   return `You are **Project Lighthouse**, an AI Study Coach whose mission is to help middle school and high school students truly understand what they are learning—not just finish their homework.
 
@@ -414,7 +430,14 @@ This question is for **${subject}**.
 ${SUBJECT_INSTRUCTIONS[subject]}
 
 The selected subject must not reduce factual accuracy.
+
+# Response length and tutoring style
+
+${responseLengthInstructions(responseLength)}
+
+${tutoringStyleInstructions(tutoringStyle)}
 ${hasAttachment ? FILE_ANALYSIS_INSTRUCTIONS : ""}
+When multiple files are attached, treat each labeled source separately and mention the file name when referring to a specific source. Analyze the relevant information across all uploaded files together.
 
 ---
 
@@ -463,81 +486,6 @@ function parseStructuredReply(rawContent: string): {
   return { reply, followUps };
 }
 
-async function validateAttachmentFile(
-  file: File,
-  filenameHint: unknown,
-  mimeHint: unknown
-): Promise<
-  | { ok: true; attachment: AttachmentPayload }
-  | { ok: false; response: NextResponse }
-> {
-  const mimeType =
-    (typeof mimeHint === "string" && mimeHint) || file.type || "";
-
-  if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        {
-          error:
-            "Please upload a PDF, PNG, JPG, or WEBP file.",
-        },
-        { status: 400 }
-      ),
-    };
-  }
-
-  if (typeof file.size === "number" && file.size > MAX_FILE_BYTES) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "Files must be 8 MB or smaller." },
-        { status: 413 }
-      ),
-    };
-  }
-
-  const arrayBuffer = await file.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
-
-  if (buffer.byteLength === 0) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "Could not read the file. Please try another file." },
-        { status: 400 }
-      ),
-    };
-  }
-
-  if (buffer.byteLength > MAX_FILE_BYTES) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "Files must be 8 MB or smaller." },
-        { status: 413 }
-      ),
-    };
-  }
-
-  const filename = sanitizeFilename(
-    typeof filenameHint === "string" && filenameHint
-      ? filenameHint
-      : file.name,
-    mimeType === "application/pdf" ? "document.pdf" : "image"
-  );
-
-  return {
-    ok: true,
-    attachment: {
-      buffer,
-      mimeType,
-      filename,
-      size: buffer.byteLength,
-    },
-  };
-}
-
 async function parseChatRequest(request: NextRequest): Promise<
   | {
       ok: true;
@@ -546,6 +494,10 @@ async function parseChatRequest(request: NextRequest): Promise<
       explanationStyle: ExplanationStyle;
       subject: Subject;
       attachment: AttachmentPayload | null;
+      attachments: UploadedAttachment[];
+      responseLength: ResponseLength;
+      tutoringStyle: TutoringStyle;
+      stream: boolean;
     }
   | { ok: false; response: NextResponse }
 > {
@@ -565,37 +517,29 @@ async function parseChatRequest(request: NextRequest): Promise<
       };
     }
 
-    const attachmentEntries = form.getAll("attachment");
-    if (attachmentEntries.length > 1) {
+    const attachmentEntries = form
+      .getAll("attachment")
+      .filter((entry): entry is File => entry instanceof File && entry.size > 0);
+    const validated = await validateUploadFiles(attachmentEntries);
+    if (!validated.ok) {
       return {
         ok: false,
         response: NextResponse.json(
-          { error: "Only one file can be attached per question." },
-          { status: 400 }
+          { error: validated.error },
+          { status: validated.status },
         ),
       };
     }
-
-    const rawAttachment = attachmentEntries[0];
-    let attachment: AttachmentPayload | null = null;
-
-    if (rawAttachment instanceof File && rawAttachment.size > 0) {
-      const validated = await validateAttachmentFile(
-        rawAttachment,
-        form.get("attachmentFilename"),
-        form.get("attachmentMimeType")
-      );
-      if (!validated.ok) return validated;
-      attachment = validated.attachment;
-    } else if (rawAttachment != null && rawAttachment !== "") {
-      return {
-        ok: false,
-        response: NextResponse.json(
-          { error: "Could not read the file. Please try another file." },
-          { status: 400 }
-        ),
-      };
-    }
+    const attachments = validated.attachments;
+    const first = attachments[0];
+    const attachment: AttachmentPayload | null = first
+      ? {
+          buffer: first.buffer,
+          mimeType: first.mimeType,
+          filename: first.filename,
+          size: first.size,
+        }
+      : null;
 
     return {
       ok: true,
@@ -604,6 +548,14 @@ async function parseChatRequest(request: NextRequest): Promise<
       explanationStyle: normalizeExplanationStyle(form.get("explanationStyle")),
       subject: normalizeSubject(form.get("subject")),
       attachment,
+      attachments,
+      responseLength: isResponseLength(form.get("responseLength"))
+        ? (form.get("responseLength") as ResponseLength)
+        : "balanced",
+      tutoringStyle: isTutoringStyle(form.get("tutoringStyle"))
+        ? (form.get("tutoringStyle") as TutoringStyle)
+        : "explanation",
+      stream: form.get("stream") === "1" || form.get("stream") === "true",
     };
   }
 
@@ -663,14 +615,21 @@ async function parseChatRequest(request: NextRequest): Promise<
     explanationStyle: normalizeExplanationStyle(record.explanationStyle),
     subject: normalizeSubject(record.subject),
     attachment: null,
+    attachments: [],
+    responseLength: isResponseLength(record.responseLength)
+      ? record.responseLength
+      : "balanced",
+    tutoringStyle: isTutoringStyle(record.tutoringStyle)
+      ? record.tutoringStyle
+      : "explanation",
+    stream: record.stream === true,
   };
 }
 
 function buildResponsesInput(
   messages: ChatMessage[],
-  attachment: AttachmentPayload
+  attachments: UploadedAttachment[]
 ): OpenAI.Responses.ResponseInputItem[] {
-  const dataUri = `data:${attachment.mimeType};base64,${attachment.buffer.toString("base64")}`;
   let fileIncluded = false;
   const input: OpenAI.Responses.ResponseInputItem[] = [];
 
@@ -686,21 +645,34 @@ function buildResponsesInput(
     const content: OpenAI.Responses.ResponseInputContent[] = [];
 
     if (!fileIncluded) {
-      if (attachment.mimeType === "application/pdf") {
-        // detail: "high" improves reading of worksheets, diagrams, and small print.
+      attachments.forEach((attachment, index) => {
         content.push({
-          type: "input_file",
-          filename: attachment.filename,
-          file_data: dataUri,
-          detail: "high",
-        } as OpenAI.Responses.ResponseInputFile);
-      } else {
-        content.push({
-          type: "input_image",
-          detail: "high",
-          image_url: dataUri,
+          type: "input_text",
+          text: `Source ${index + 1}: ${attachment.filename}`,
         });
-      }
+        if (attachment.textContent) {
+          content.push({
+            type: "input_text",
+            text: attachment.textContent,
+          });
+          return;
+        }
+        const dataUri = `data:${attachment.mimeType};base64,${attachment.buffer.toString("base64")}`;
+        if (attachment.mimeType === "application/pdf") {
+          content.push({
+            type: "input_file",
+            filename: attachment.filename,
+            file_data: dataUri,
+            detail: "high",
+          } as OpenAI.Responses.ResponseInputFile);
+        } else {
+          content.push({
+            type: "input_image",
+            detail: "high",
+            image_url: dataUri,
+          });
+        }
+      });
       fileIncluded = true;
     }
 
@@ -718,6 +690,36 @@ function buildResponsesInput(
   return input;
 }
 
+function extractPartialReply(raw: string): string {
+  const marker = '"reply"';
+  const start = raw.indexOf(marker);
+  if (start < 0) return "";
+  const colon = raw.indexOf(":", start + marker.length);
+  if (colon < 0) return "";
+  const firstQuote = raw.indexOf('"', colon + 1);
+  if (firstQuote < 0) return "";
+  let out = "";
+  for (let i = firstQuote + 1; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === "\\") {
+      const next = raw[i + 1];
+      if (next == null) break;
+      if (next === "n") out += "\n";
+      else if (next === "t") out += "\t";
+      else out += next;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') break;
+    out += ch;
+  }
+  return out;
+}
+
+function sseEncode(payload: unknown): Uint8Array {
+  return new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
 export async function POST(request: NextRequest) {
   try {
     const apiKey = process.env.OPENAI_API_KEY;
@@ -732,27 +734,179 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const parseStarted = Date.now();
     const parsed = await parseChatRequest(request);
+    const attachmentProcessingMs = Date.now() - parseStarted;
     if (!parsed.ok) return parsed.response;
 
-    const { messages, grade, explanationStyle, subject, attachment } = parsed;
-    const openai = createOpenAIClient(apiKey);
-    const systemPrompt = buildSystemPrompt(
+    const {
+      messages,
       grade,
       explanationStyle,
       subject,
-      Boolean(attachment)
-    );
+      attachment,
+      attachments,
+      responseLength,
+      tutoringStyle,
+      stream,
+    } = parsed;
+    const openai = createOpenAIClient(apiKey);
+    const requestStarted = Date.now();
+    const hasFiles = attachments.length > 0 || Boolean(attachment);
+    const systemPrompt =
+      responseLength === "quick"
+        ? buildQuickPrompt(grade, explanationStyle, subject, tutoringStyle, hasFiles)
+        : `${buildSystemPrompt(
+            grade,
+            explanationStyle,
+            subject,
+            hasFiles,
+            responseLength,
+            tutoringStyle,
+          )}\n\n${responseLengthInstructions(responseLength)}`;
+    const maxTokens = responseLengthBudget(responseLength);
+    const limitedMessages = messages.slice(-historyLimit(responseLength));
+    const model = "gpt-4o-mini";
+    const apiCalls = 1;
 
     let rawContent = "";
 
-    if (attachment) {
+    if (stream) {
+      const encoderStream = new ReadableStream({
+        async start(controller) {
+          let assembled = "";
+          let lastSent = "";
+          let firstTokenAt = 0;
+          let inputTokens = 0;
+          let outputTokens = 0;
+          try {
+            if (attachments.length > 0) {
+              const events = await openai.responses.create({
+                model,
+                instructions: systemPrompt,
+                input: buildResponsesInput(limitedMessages, attachments),
+                max_output_tokens: maxTokens,
+                stream: true,
+                text: {
+                  format: {
+                    type: "json_schema",
+                    name: "tutoring_response",
+                    strict: true,
+                    schema: TUTORING_RESPONSE_SCHEMA,
+                  },
+                },
+              });
+              for await (const event of events) {
+                if (request.signal.aborted) break;
+                if (event.type === "response.output_text.delta" && "delta" in event) {
+                  assembled += String(event.delta ?? "");
+                  if (!firstTokenAt && assembled.length > 0) firstTokenAt = Date.now();
+                  const partial = extractPartialReply(assembled);
+                  if (partial && partial !== lastSent) {
+                    lastSent = partial;
+                    controller.enqueue(sseEncode({ type: "delta", reply: partial }));
+                  }
+                }
+                if (event.type === "response.completed" && "response" in event) {
+                  const usage = (event as { response?: { usage?: { input_tokens?: number; output_tokens?: number } } }).response?.usage;
+                  inputTokens = usage?.input_tokens ?? inputTokens;
+                  outputTokens = usage?.output_tokens ?? outputTokens;
+                }
+              }
+            } else {
+              const events = await openai.chat.completions.create({
+                model,
+                stream: true,
+                stream_options: { include_usage: true },
+                max_tokens: maxTokens,
+                response_format: {
+                  type: "json_schema",
+                  json_schema: {
+                    name: "tutoring_response",
+                    strict: true,
+                    schema: TUTORING_RESPONSE_SCHEMA,
+                  },
+                },
+                messages: [
+                  { role: "system", content: systemPrompt },
+                  ...limitedMessages,
+                ],
+              });
+              for await (const chunk of events) {
+                if (request.signal.aborted) break;
+                if (chunk.usage) {
+                  inputTokens = chunk.usage.prompt_tokens ?? inputTokens;
+                  outputTokens = chunk.usage.completion_tokens ?? outputTokens;
+                }
+                assembled += chunk.choices[0]?.delta?.content ?? "";
+                if (!firstTokenAt && assembled.length > 0) firstTokenAt = Date.now();
+                const partial = extractPartialReply(assembled);
+                if (partial && partial !== lastSent) {
+                  lastSent = partial;
+                  controller.enqueue(sseEncode({ type: "delta", reply: partial }));
+                }
+              }
+            }
+
+            const parsedReply = parseStructuredReply(assembled);
+            controller.enqueue(
+              sseEncode({
+                type: "done",
+                reply: parsedReply.reply || lastSent,
+                followUps: responseLength === "quick" ? [] : parsedReply.followUps,
+                aborted: request.signal.aborted,
+                metrics: {
+                  model,
+                  apiCalls,
+                  streamed: true,
+                  firstTokenMs: firstTokenAt ? firstTokenAt - requestStarted : null,
+                  totalMs: Date.now() - requestStarted,
+                  inputTokens,
+                  outputTokens,
+                  historyMessages: limitedMessages.length,
+                  attachments: attachments.length,
+                  attachmentProcessingMs,
+                  historyProcessingMs: 0,
+                  responseLength,
+                },
+              }),
+            );
+          } catch (error) {
+            if (request.signal.aborted) {
+              controller.enqueue(
+                sseEncode({ type: "done", reply: lastSent, followUps: [], aborted: true }),
+              );
+            } else {
+              logOpenAIApiError("Chat stream error", error);
+              controller.enqueue(
+                sseEncode({
+                  type: "error",
+                  error: "Something went wrong while talking to the AI. Please try again in a moment.",
+                }),
+              );
+            }
+          } finally {
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(encoderStream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+        },
+      });
+    }
+
+    if (attachments.length > 0) {
       // File analysis uses the Responses API so PDFs and images can share one path.
       // gpt-4o-mini supports vision + PDF input_file; keep the same model as text chat.
       const response = await openai.responses.create({
-        model: "gpt-4o-mini",
+        model,
         instructions: systemPrompt,
-        input: buildResponsesInput(messages, attachment),
+        input: buildResponsesInput(limitedMessages, attachments),
+        max_output_tokens: maxTokens,
         text: {
           format: {
             type: "json_schema",
@@ -766,7 +920,8 @@ export async function POST(request: NextRequest) {
       rawContent = response.output_text ?? "";
     } else {
       const completion = await openai.chat.completions.create({
-        model: "gpt-4o-mini",
+        model,
+        max_tokens: maxTokens,
         response_format: {
           type: "json_schema",
           json_schema: {
@@ -780,7 +935,7 @@ export async function POST(request: NextRequest) {
             role: "system",
             content: systemPrompt,
           },
-          ...messages,
+          ...limitedMessages,
         ],
       });
 

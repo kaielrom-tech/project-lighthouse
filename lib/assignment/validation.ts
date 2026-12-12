@@ -18,6 +18,8 @@ const ASSIGNMENT_TYPES: AssignmentType[] = [
   "study_set",
   "ai_tutor",
   "short_answer",
+  "game",
+  "practice",
 ];
 
 export function isAssignmentType(value: unknown): value is AssignmentType {
@@ -184,6 +186,31 @@ export function validateCreateAssignmentInput(
       return {
         ok: false,
         error: "Enter a written prompt/instructions for students.",
+      };
+    }
+  }
+
+  if (body.assignmentType === "game") {
+    const definition = contentPayload.gameDefinition;
+    const questions = contentPayload.quizQuestions;
+    if (
+      (!definition || typeof definition !== "object") &&
+      (!Array.isArray(questions) || questions.length === 0) &&
+      !instructions
+    ) {
+      return {
+        ok: false,
+        error: "Add game material, quiz questions, or instructions.",
+      };
+    }
+  }
+
+  if (body.assignmentType === "practice") {
+    const questions = contentPayload.quizQuestions;
+    if ((!Array.isArray(questions) || questions.length === 0) && !instructions) {
+      return {
+        ok: false,
+        error: "Add practice questions or instructions.",
       };
     }
   }

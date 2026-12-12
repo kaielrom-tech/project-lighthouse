@@ -1,0 +1,272 @@
+.page {
+  max-width: 980px;
+  margin: 0 auto;
+  display: grid;
+  gap: 1.1rem;
+}
+
+.adoption {
+  display: grid;
+  gap: 1rem;
+}
+
+.adoptHeader h1,
+.homeName {
+  font-family: var(--font-display), Georgia, serif;
+  margin: 0;
+  letter-spacing: -0.02em;
+}
+
+.adoptHeader p,
+.quiet {
+  margin: 0.35rem 0 0;
+  color: var(--color-muted);
+}
+
+.speciesGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.speciesButton {
+  appearance: none;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--color-surface) 88%, #f3e6d4);
+  border-radius: 18px;
+  padding: 0.45rem 0.4rem 0.65rem;
+  cursor: pointer;
+  color: inherit;
+  display: grid;
+  justify-items: center;
+  gap: 0.2rem;
+}
+
+.speciesButton[aria-pressed="true"] {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 18%, transparent);
+}
+
+.speciesThumb {
+  width: 92px;
+  height: 92px;
+}
+
+.previewRow {
+  display: grid;
+  grid-template-columns: minmax(220px, 320px) 1fr;
+  gap: 1rem;
+  align-items: center;
+}
+
+.previewStage,
+.habitat {
+  position: relative;
+  min-height: 320px;
+  border-radius: 28px;
+  overflow: hidden;
+  display: grid;
+  place-items: flex-end center;
+  padding-bottom: 1.2rem;
+}
+
+.previewPet,
+.habitatPet {
+  width: min(280px, 70%);
+  height: 240px;
+  z-index: 1;
+}
+
+.nameField {
+  display: grid;
+  gap: 0.35rem;
+  max-width: 280px;
+}
+
+.nameField input,
+.decorate select {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-radius: 12px;
+  padding: 0.55rem 0.7rem;
+  font: inherit;
+}
+
+.primaryButton,
+.careButton {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 0.55rem 0.95rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.primaryButton {
+  background: var(--color-primary);
+  color: #fff;
+  justify-self: start;
+}
+
+.home {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.habitatTop {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  align-items: flex-end;
+  padding: 0 0.2rem;
+}
+
+.habitat[data-place="bedroom"] {
+  background: linear-gradient(#f7efe4, #efe0cc 62%, #e2c7a6);
+}
+.habitat[data-place="forest"] {
+  background: linear-gradient(#d7ecf7, #b7d7b0 58%, #7ea56f);
+}
+.habitat[data-place="beach"] {
+  background: linear-gradient(#bfe4f5, #f3e2b8 60%, #e7c98a);
+}
+.habitat[data-place="garden"] {
+  background: linear-gradient(#e7f4d8, #cfe6b4 62%, #9fbf78);
+}
+.habitat[data-place="snow"] {
+  background: linear-gradient(#e7f1f8, #f8fbff 58%, #d5e2ec);
+}
+.habitat[data-place="aquarium"] {
+  background: linear-gradient(#8ecbe0, #4f96b3 64%, #2f6f86);
+}
+.habitat[data-place="fantasy"] {
+  background: linear-gradient(#2c2450, #4c3d78 58%, #7a5ea0);
+}
+
+.habitatPet[data-mood="happy"],
+.habitatPet[data-mood="playing"] {
+  animation: hop 0.7s ease;
+}
+.habitatPet[data-mood="eating"] {
+  animation: nibble 0.8s ease;
+}
+.habitatPet[data-mood="sleeping"] {
+  transform: translateY(8px);
+}
+
+.habitat :global(.pet-art) {
+  animation: breathe 3.4s ease-in-out infinite;
+}
+.habitat :global(.pet-tail) {
+  transform-origin: left center;
+  animation: wag 2.4s ease-in-out infinite;
+}
+.habitat :global(.pet-ear) {
+  transform-origin: bottom center;
+  animation: ear 3.8s ease-in-out infinite;
+}
+
+.careBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.careButton {
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+}
+
+.meters {
+  display: flex;
+  gap: 1rem;
+  color: var(--color-muted);
+  font-size: 0.9rem;
+}
+
+.decorate {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.gamePanel {
+  background: color-mix(in srgb, var(--color-surface) 92%, #f6ead8);
+  border-radius: 20px;
+  padding: 0.9rem;
+  display: grid;
+  gap: 0.7rem;
+}
+
+.memoryGrid,
+.hiddenGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.tile {
+  min-height: 64px;
+  border: 0;
+  border-radius: 14px;
+  background: #fff;
+  cursor: pointer;
+  font: inherit;
+}
+
+.status {
+  margin: 0;
+  color: var(--color-text);
+}
+
+@keyframes breathe {
+  0%,
+  100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-3px) scale(1.015); }
+}
+@keyframes wag {
+  0%,
+  100% { transform: rotate(0deg); }
+  50% { transform: rotate(8deg); }
+}
+@keyframes ear {
+  0%,
+  100% { transform: rotate(0deg); }
+  50% { transform: rotate(-6deg); }
+}
+@keyframes hop {
+  0%,
+  100% { transform: translateY(0); }
+  40% { transform: translateY(-12px); }
+}
+@keyframes nibble {
+  0%,
+  100% { transform: rotate(0deg); }
+  50% { transform: rotate(-4deg); }
+}
+
+@media (max-width: 760px) {
+  .speciesGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .previewRow {
+    grid-template-columns: 1fr;
+  }
+  .habitat,
+  .previewStage {
+    min-height: 280px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .habitat :global(.pet-art),
+  .habitat :global(.pet-tail),
+  .habitat :global(.pet-ear),
+  .habitatPet {
+    animation: none;
+    transform: none;
+  }
+}

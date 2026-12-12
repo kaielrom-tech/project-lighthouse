@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { SignInButton } from "@clerk/nextjs";
 import { Show } from "@clerk/react";
 import type {
@@ -43,6 +43,7 @@ export default function PersonalCoach() {
   const [error, setError] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(false);
   const [displayName, setDisplayName] = useState("there");
+  const [greeting, setGreeting] = useState("Hello");
   const [snapshot, setSnapshot] = useState<CoachTodaySnapshot | null>(null);
   const [goals, setGoals] = useState<CoachGoal[]>([]);
   const [routines, setRoutines] = useState<CoachRoutine[]>([]);
@@ -84,6 +85,10 @@ export default function PersonalCoach() {
     void refresh();
   }, [refresh]);
 
+  useLayoutEffect(() => {
+    setGreeting(greetingForNow());
+  }, []);
+
   function openCoachWithMessage(message: string) {
     setCoachSeed(message);
     setSection("coach");
@@ -94,7 +99,7 @@ export default function PersonalCoach() {
       <header className={styles.hero}>
         <p className={styles.eyebrow}>Personal Coach</p>
         <h1 className={styles.title}>
-          {greetingForNow()}, {firstName(displayName)}
+          {greeting}, {firstName(displayName)}
         </h1>
         <p className={styles.lead}>
           Organize your day, manage responsibilities, and decide what to do
@@ -147,7 +152,21 @@ export default function PersonalCoach() {
           </div>
         ) : null}
 
-        {error ? <p className={styles.errorBanner}>{error}</p> : null}
+        {error ? (
+          <div className={styles.errorBanner} role="alert">
+            <p>{error}</p>
+            <button
+              type="button"
+              className={styles.primaryButton}
+              onClick={() => {
+                setLoading(true);
+                void refresh();
+              }}
+            >
+              Retry
+            </button>
+          </div>
+        ) : null}
         {loading && !needsAuth ? (
           <p className={styles.muted}>Loading your Coach…</p>
         ) : null}

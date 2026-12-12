@@ -43,6 +43,18 @@ const TYPES: {
     description: "Create a prompt students can respond to and submit.",
     icon: "W",
   },
+  {
+    type: "game",
+    name: "Study Game",
+    description: "Assign a trusted educational game built from class material.",
+    icon: "G",
+  },
+  {
+    type: "practice",
+    name: "Practice",
+    description: "Assign extra practice questions or a short practice task.",
+    icon: "P",
+  },
 ];
 
 type CreateAssignmentTypePickerProps = {
@@ -73,49 +85,21 @@ export default function CreateAssignmentTypePicker({
         </Link>
       </div>
 
-      <div style={{ display: "grid", gap: "0.75rem" }}>
+      <div className={styles.typeList}>
         {TYPES.map((item) => {
           const active = selected === item.type;
           return (
             <button
               key={item.type}
               type="button"
-              className={`${styles.rowCard}${active ? ` ${styles.tabActive}` : ""}`}
+              className={`${styles.rowCard} ${styles.typeChoice}${
+                active ? ` ${styles.typeChoiceOn}` : ""
+              }`}
               aria-pressed={active}
               onClick={() => setSelected(item.type)}
-              style={{
-                textAlign: "left",
-                cursor: "pointer",
-                borderColor: active
-                  ? "var(--color-primary)"
-                  : "var(--color-border)",
-                background: active
-                  ? "var(--color-primary-soft)"
-                  : "var(--color-surface)",
-              }}
             >
               <div className={styles.rowMain}>
-                <p className={styles.rowTitle}>
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      width: 28,
-                      height: 28,
-                      marginRight: 8,
-                      borderRadius: 8,
-                      background: "var(--color-primary-soft)",
-                      color: "var(--color-primary)",
-                      fontWeight: 700,
-                      fontSize: "0.85rem",
-                    }}
-                  >
-                    {item.icon}
-                  </span>
-                  {item.name}
-                </p>
+                <p className={styles.rowTitle}>{item.name}</p>
                 <p className={styles.rowMeta}>{item.description}</p>
               </div>
             </button>
@@ -123,7 +107,7 @@ export default function CreateAssignmentTypePicker({
         })}
       </div>
 
-      <div className={styles.rowActions} style={{ marginTop: "var(--space-5)" }}>
+      <div className={`${styles.rowActions} ${styles.typeActions}`}>
         <button
           type="button"
           className={styles.primaryButton}

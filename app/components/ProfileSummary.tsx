@@ -17,7 +17,14 @@ function readCachedLabel(): string | null {
 
 export default function ProfileSummary() {
   const { isSignedIn, isLoaded } = useAuth();
-  const [label, setLabel] = useState<string | null>(readCachedLabel);
+  // Start empty so server HTML and the first client render match.
+  // sessionStorage is read only after mount.
+  const [label, setLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    const cached = readCachedLabel();
+    if (cached) setLabel(cached);
+  }, []);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn) {

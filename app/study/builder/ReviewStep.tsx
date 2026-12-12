@@ -77,7 +77,7 @@ export default function ReviewStep({
           (draft.notes.trim().length > 180 ? "…" : "")
         : draft.sourceType === "learning-card"
           ? card?.title ?? "Selected learning conversation"
-          : file?.name ?? "Uploaded file";
+          : file?.name ?? "Uploaded files";
 
   return (
     <section className={styles.builderStep}>

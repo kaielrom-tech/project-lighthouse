@@ -171,6 +171,7 @@ async function postGenerate(body: {
   };
   existingContent?: ExistingPayload;
   file?: File | null;
+  files?: File[] | null;
   generationId: string;
   batchNumber: number;
 }): Promise<GenerateApiResult> {
@@ -180,7 +181,13 @@ async function postGenerate(body: {
   };
 
   let response: Response;
-  if (body.file) {
+  const uploadFiles =
+    body.files && body.files.length > 0
+      ? body.files
+      : body.file
+        ? [body.file]
+        : [];
+  if (uploadFiles.length > 0) {
     const formData = new FormData();
     formData.append("sourceType", body.sourceType);
     formData.append("sourceText", body.sourceText);
@@ -199,9 +206,14 @@ async function postGenerate(body: {
         JSON.stringify(body.existingContent),
       );
     }
-    formData.append("attachment", body.file, body.file.name);
-    formData.append("attachmentFilename", body.file.name);
-    formData.append("attachmentMimeType", body.file.type || "application/pdf");
+    for (const upload of uploadFiles) {
+      formData.append("attachment", upload, upload.name);
+    }
+    formData.append("attachmentFilename", uploadFiles[0]!.name);
+    formData.append(
+      "attachmentMimeType",
+      uploadFiles[0]!.type || "application/pdf",
+    );
     response = await fetch("/api/study/generate", {
       method: "POST",
       headers: {
@@ -340,6 +352,7 @@ async function generateKindBatches(options: {
       shortAnswer: boolean;
     };
     file?: File | null;
+    files?: File[] | null;
   };
   onKindProgress?: (event: KindProgressEvent) => void;
 }): Promise<{
@@ -603,6 +616,7 @@ export async function generateStudyContentBatched(options: {
     shortAnswer: boolean;
   };
   file?: File | null;
+  files?: File[] | null;
   existing?: {
     vocabulary?: StudyTerm[];
     keyDefinitions?: StudyTerm[];

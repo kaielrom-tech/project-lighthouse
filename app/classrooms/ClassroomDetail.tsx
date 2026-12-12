@@ -1,7 +1,9 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import type { Assignment, AssignmentProgress } from "@/lib/assignment/types";
 import PageHeader from "@/app/components/PageHeader";
 import type { Classroom, ClassroomMember } from "@/lib/classroom/types";
 import {
@@ -194,10 +196,14 @@ export default function ClassroomDetail({ classroomId }: ClassroomDetailProps) {
       ) : null}
 
       {role === "teacher" && tab === "student-work" ? (
-        <StudentWorkPanel members={members} />
+        <StudentWorkPanel members={members} classroomId={classroomId} />
       ) : null}
 
-      {role === "teacher" && tab === "live" ? <LivePanel /> : null}
+      {role === "teacher" && tab === "live" ? (
+        <LivePanel classroomId={classroomId} />
+      ) : null}
+
+      {role === "student" ? <StudentClassroomWork classroomId={classroomId} /> : null}
 
       {role === "teacher" && tab === "settings" ? (
         <SettingsPanel
@@ -288,6 +294,166 @@ export default function ClassroomDetail({ classroomId }: ClassroomDetailProps) {
         </div>
       ) : null}
     </>
+  );
+}
+
+function StudentClassroomWork({ classroomId }: { classroomId: string }) {
+  const [assignments, setAssignments] = useState<
+    Array<Assignment & { progress: AssignmentProgress | null }>
+  >([]);
+  const [sessions, setSessions] = useState<Array<{ id: string; title: string; status: string }>>(
+    [],
+  );
+  const [code, setCode] = useState("");
+  const [activeSession, setActiveSession] = useState<string | null>(null);
+  const [live, setLive] = useState<Record<string, unknown> | null>(null);
+  const [answer, setAnswer] = useState("");
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    void fetch(`/api/classrooms/${classroomId}/student-assignments`)
+      .then((response) => response.json())
+      .then((payload: { assignments?: Array<Assignment & { progress: AssignmentProgress | null }> }) => {
+        setAssignments(payload.assignments ?? []);
+      })
+      .catch(() => undefined);
+    void fetch(`/api/classrooms/${classroomId}/live`)
+      .then((response) => response.json())
+      .then((payload: { sessions?: Array<{ id: string; title: string; status: string }> }) => {
+        setSessions(payload.sessions ?? []);
+      })
+      .catch(() => undefined);
+  }, [classroomId]);
+
+  useEffect(() => {
+    if (!activeSession) return;
+    const timer = window.setInterval(() => {
+      void fetch(`/api/live/${activeSession}`)
+        .then((response) => response.json())
+        .then(setLive);
+      void fetch(`/api/live/${activeSession}/heartbeat`, { method: "POST" });
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeSession]);
+
+  const upcoming = assignments.filter(
+    (item) => !item.progress || item.progress.status === "not_started" || item.progress.status === "in_progress",
+  );
+  const completed = assignments.filter(
+    (item) =>
+      item.progress &&
+      ["submitted", "completed", "late", "needs_revision"].includes(item.progress.status),
+  );
+  const missing = assignments.filter(
+    (item) =>
+      item.dueAt &&
+      new Date(item.dueAt).getTime() < Date.now() &&
+      (!item.progress || item.progress.status === "not_started" || item.progress.status === "in_progress"),
+  );
+
+  function AssignmentGroup({
+    title,
+    items,
+  }: {
+    title: string;
+    items: Array<Assignment & { progress: AssignmentProgress | null }>;
+  }) {
+    return (
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>{title}</h3>
+        {items.length === 0 ? <p className={styles.empty}>None right now.</p> : null}
+        {items.map((item) => (
+          <div key={item.id} className={styles.rowCard}>
+            <Link href={`/classrooms/${classroomId}/assignments/${item.id}`}>{item.title}</Link>
+            <p className={styles.rowMeta}>
+              {item.dueAt ? `Due ${new Date(item.dueAt).toLocaleDateString()}` : "No due date"}
+              {item.progress ? ` · ${item.progress.status}` : ""}
+            </p>
+          </div>
+        ))}
+      </section>
+    );
+  }
+
+  const currentQuestion =
+    live && Array.isArray(live.questions)
+      ? (live.questions as Array<{ prompt: string; choices?: string[] }>)[
+          Number(live.currentIndex ?? 0)
+        ]
+      : null;
+
+  return (
+    <div className={styles.panel} style={{ marginTop: "var(--space-4)" }}>
+      <h2 className={styles.panelTitle}>Your assignments</h2>
+      <AssignmentGroup title="Upcoming" items={upcoming} />
+      <AssignmentGroup title="Completed" items={completed} />
+      <AssignmentGroup title="Missing" items={missing} />
+
+      <h2 className={styles.panelTitle}>Live sessions</h2>
+      {sessions.map((session) => (
+        <p key={session.id}>
+          {session.title} · {session.status}
+        </p>
+      ))}
+      <label className={styles.field}>
+        <span className={styles.fieldLabel}>Session code</span>
+        <input className={styles.input} value={code} onChange={(e) => setCode(e.target.value)} />
+      </label>
+      <button
+        type="button"
+        className={styles.primaryButton}
+        onClick={async () => {
+          const response = await fetch("/api/live/join", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sessionCode: code }),
+          });
+          const payload = (await response.json()) as { sessionId?: string };
+          if (payload.sessionId) setActiveSession(payload.sessionId);
+        }}
+      >
+        Join live session
+      </button>
+      {activeSession && live ? (
+        <div style={{ marginTop: "1rem" }}>
+          <p>
+            {String(live.title ?? "Live")} · {String(live.status ?? "")}
+          </p>
+          {currentQuestion ? <p>{currentQuestion.prompt}</p> : null}
+          {currentQuestion?.choices?.map((choice) => (
+            <button
+              key={choice}
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => setAnswer(choice)}
+            >
+              {choice}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={styles.primaryButton}
+            onClick={async () => {
+              const response = await fetch(`/api/live/${activeSession}/answer`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  answer,
+                  questionIndex: Number(live.currentIndex ?? 0),
+                }),
+              });
+              const payload = (await response.json()) as { correct?: boolean; error?: string };
+              setFeedback(
+                payload.error ?? (payload.correct ? "Correct." : "Not quite. Keep going."),
+              );
+            }}
+          >
+            Submit answer
+          </button>
+          {feedback ? <p>{feedback}</p> : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

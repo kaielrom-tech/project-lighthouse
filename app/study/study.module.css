@@ -5,10 +5,27 @@
 
 .workspace {
   width: 100%;
-  max-width: 880px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   padding: 0.25rem 0 2rem;
   text-align: left;
+}
+
+.orgLayout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 1.35rem;
+  align-items: start;
+}
+
+.orgMain {
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .orgLayout {
+    grid-template-columns: 1fr;
+  }
 }
 
 .pageHeader {

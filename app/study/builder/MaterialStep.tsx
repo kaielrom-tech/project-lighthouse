@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  ChangeEvent,
-  DragEvent,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useMemo } from "react";
 import { SUBJECT_LABELS } from "../labels";
 import { getRelatedTopicExamples } from "../relatedTopicExamples";
 import type {
@@ -17,15 +11,10 @@ import type {
   Subject,
 } from "../types";
 import styles from "../study.module.css";
-
-const MAX_FILE_BYTES = 8 * 1024 * 1024;
-const ACCEPT_FILE_TYPES = "application/pdf,image/png,image/jpeg,image/webp";
-const ALLOWED_MIME_TYPES = new Set([
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-]);
+import MultiFileDropzone, {
+  type PendingUpload,
+} from "@/app/components/MultiFileDropzone";
+import { resolveUploadMimeType } from "@/lib/uploads/limits";
 
 const SOURCES: {
   id: SourceType;
@@ -65,6 +54,7 @@ type MaterialStepProps = {
   notes: string;
   selectedCardId: string;
   file: File | null;
+  files: PendingUpload[];
   filePreviewUrl: string | null;
   fileNotes: string;
   fileFocus: string;
@@ -83,6 +73,7 @@ type MaterialStepProps = {
     previewUrl: string | null,
     error: string | null
   ) => void;
+  onFilesChange: (files: PendingUpload[]) => void;
   onFileNotesChange: (value: string) => void;
   onFileFocusChange: (value: string) => void;
   onContinue: () => void;
@@ -90,13 +81,7 @@ type MaterialStepProps = {
 };
 
 export function resolveMimeType(file: File): string | null {
-  if (ALLOWED_MIME_TYPES.has(file.type)) return file.type;
-  const name = file.name.toLowerCase();
-  if (name.endsWith(".pdf")) return "application/pdf";
-  if (name.endsWith(".png")) return "image/png";
-  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
-  if (name.endsWith(".webp")) return "image/webp";
-  return null;
+  return resolveUploadMimeType(file);
 }
 
 export function formatFileSize(bytes: number): string {
@@ -111,7 +96,7 @@ function canContinue(props: MaterialStepProps): boolean {
   if (props.sourceType === "notes") return props.notes.trim().length >= 20;
   if (props.sourceType === "learning-card")
     return Boolean(props.selectedCardId);
-  return Boolean(props.file);
+  return props.files.length > 0 || Boolean(props.file);
 }
 
 export default function MaterialStep(props: MaterialStepProps) {
@@ -122,6 +107,7 @@ export default function MaterialStep(props: MaterialStepProps) {
     notes,
     selectedCardId,
     file,
+    files,
     filePreviewUrl,
     fileNotes,
     fileFocus,
@@ -136,14 +122,12 @@ export default function MaterialStep(props: MaterialStepProps) {
     onNotesChange,
     onSelectCard,
     onFileSelected,
+    onFilesChange,
     onFileNotesChange,
     onFileFocusChange,
     onContinue,
     onCancel,
   } = props;
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [isDragging, setIsDragging] = useState(false);
 
   const examples = useMemo(
     () => getRelatedTopicExamples(topic, subject, grade, explanationStyle),
@@ -151,39 +135,9 @@ export default function MaterialStep(props: MaterialStepProps) {
   );
 
   const selectedSource = SOURCES.find((source) => source.id === sourceType);
-
-  function handleFile(next: File | null) {
-    if (!next) {
-      onFileSelected(null, null, null);
-      return;
-    }
-    const mime = resolveMimeType(next);
-    if (!mime) {
-      onFileSelected(null, null, "Please upload a PDF, PNG, JPG, or WEBP file.");
-      return;
-    }
-    if (next.size > MAX_FILE_BYTES) {
-      onFileSelected(null, null, "Files must be 8 MB or smaller.");
-      return;
-    }
-    const preview = mime.startsWith("image/")
-      ? URL.createObjectURL(next)
-      : null;
-    onFileSelected(next, preview, null);
-  }
-
-  function onFileInput(event: ChangeEvent<HTMLInputElement>) {
-    const next = event.target.files?.[0] ?? null;
-    event.target.value = "";
-    handleFile(next);
-  }
-
-  function onDrop(event: DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setIsDragging(false);
-    const next = event.dataTransfer.files?.[0] ?? null;
-    handleFile(next);
-  }
+  void file;
+  void filePreviewUrl;
+  void onFileSelected;
 
   return (
     <section className={styles.builderStep}>
@@ -323,65 +277,7 @@ export default function MaterialStep(props: MaterialStepProps) {
 
           {sourceType === "file" && (
             <div className={styles.materialFields}>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={ACCEPT_FILE_TYPES}
-                className={styles.fileHidden}
-                onChange={onFileInput}
-              />
-              <div
-                className={`${styles.uploadArea} ${
-                  isDragging ? styles.uploadAreaDragging : ""
-                }`}
-                onDragEnter={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragOver={(e) => e.preventDefault()}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={onDrop}
-              >
-                {file ? (
-                  <div className={styles.uploadPreview}>
-                    {filePreviewUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={filePreviewUrl}
-                        alt=""
-                        className={styles.uploadThumb}
-                      />
-                    ) : null}
-                    <div>
-                      <p className={styles.simpleListTitle}>{file.name}</p>
-                      <p className={styles.mutedText}>
-                        {formatFileSize(file.size)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className={styles.textButton}
-                      onClick={() => handleFile(null)}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <p>
-                      Drop a PDF or image here, or choose a file from your
-                      device.
-                    </p>
-                    <button
-                      type="button"
-                      className={styles.secondaryButton}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      Choose file
-                    </button>
-                  </>
-                )}
-              </div>
+              <MultiFileDropzone files={files} onChange={onFilesChange} compact />
               {fileError && (
                 <p className={styles.errorText} role="alert">
                   {fileError}

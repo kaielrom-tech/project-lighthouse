@@ -11,7 +11,9 @@ export type AssignmentType =
   | "flashcards"
   | "study_set"
   | "ai_tutor"
-  | "short_answer";
+  | "short_answer"
+  | "game"
+  | "practice";
 
 export type AssignmentStatus = "draft" | "published" | "archived";
 
